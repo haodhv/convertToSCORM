@@ -3,3 +3,4 @@ pymupdf
 edge-tts
 python-docx
 gTTS
+google-genai
