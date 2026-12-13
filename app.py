@@ -98,11 +98,13 @@ def call_gemini_with_fallback(
     temperature: float = 0.4,
     status_callback=None,
 ) -> tuple[str, str]:
-    models_chain = [primary_model]
-    if primary_model == "gemini-2.5-flash":
-        models_chain.append("gemini-2.5-flash-lite")
-    elif primary_model == "gemini-2.5-flash-lite":
-        models_chain.append("gemini-2.5-flash")
+    fallback_candidates = [
+        primary_model,
+        "gemini-2.5-flash",
+        "gemini-3.5-flash",
+        "gemini-3.5-flash-lite",
+    ]
+    models_chain = list(dict.fromkeys(fallback_candidates))
 
     last_error = None
     for m_idx, model_name in enumerate(models_chain):
@@ -131,8 +133,8 @@ def call_gemini_with_fallback(
                 else:
                     break
 
-        if m_idx == 0 and len(models_chain) > 1 and status_callback:
-            status_callback(f"🔄 {model_name} tạm quá tải/hết lượt, đang tự động chuyển sang {models_chain[1]}...")
+        if m_idx + 1 < len(models_chain) and status_callback:
+            status_callback(f"🔄 {model_name} tạm quá tải/hết lượt, đang tự động chuyển sang {models_chain[m_idx + 1]}...")
 
     raise RuntimeError(f"Không thể nhận phản hồi từ Gemini AI sau khi đã thử dự phòng: {last_error}")
 
@@ -744,8 +746,9 @@ with st.sidebar:
     gemini_model = st.selectbox(
         "Mô hình Gemini ưu tiên",
         options=[
-            ("Gemini 2.5 Flash (Tự chuyển Flash-Lite khi hết lượt)", "gemini-2.5-flash"),
-            ("Gemini 2.5 Flash-Lite (Siêu nhanh, hạn mức lớn)", "gemini-2.5-flash-lite"),
+            ("Gemini 2.5 Flash (Tự chuyển 3.5 Flash / Lite khi hết lượt)", "gemini-2.5-flash"),
+            ("Gemini 3.5 Flash-Lite (Thế hệ mới, siêu nhanh)", "gemini-3.5-flash-lite"),
+            ("Gemini 3.5 Flash (Thế hệ mới, cân bằng)", "gemini-3.5-flash"),
         ],
         format_func=lambda x: x[0],
     )[1]
