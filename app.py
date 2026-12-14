@@ -82,13 +82,16 @@ st.markdown(
       }
       div[data-testid="stSidebarHeader"]::before {
         content: "Trần Xuân Hào";
-        font-size: 1.18rem;
-        font-weight: 700;
-        letter-spacing: 0.01em;
+        font-size: 1.22rem;
+        font-weight: 800;
+        letter-spacing: 0.015em;
         line-height: 1.25;
         white-space: nowrap;
         text-align: center;
         margin: 0 auto;
+        background: linear-gradient(90deg, #1d4ed8 0%, #0284c7 52%, #7c3aed 100%);
+        -webkit-background-clip: text;
+        -webkit-text-fill-color: transparent;
       }
       div[data-testid="stSidebarCollapseButton"] {
         position: absolute !important;
@@ -101,16 +104,19 @@ st.markdown(
         margin-top: 0 !important;
       }
       div[data-testid="stSidebarUserContent"]::before {
-        content: "Khoa Tin học - Trường Sư Phạm";
+        content: "Khoa Tin học - Trường Sư phạm";
         display: block;
+        width: fit-content;
         text-align: center;
         font-size: 0.84rem;
-        font-weight: 500;
-        opacity: 0.8;
+        font-weight: 700;
+        color: #0369a1;
+        background: rgba(14, 165, 233, 0.12);
+        border: 1px solid rgba(2, 132, 199, 0.28);
+        border-radius: 999px;
+        padding: 0.22rem 0.78rem;
         line-height: 1.3;
-        margin: 0 0 0.75rem 0;
-        padding-bottom: 0.55rem;
-        border-bottom: 1px solid rgba(128, 128, 128, 0.2);
+        margin: 0.1rem auto 0.8rem auto;
       }
       div[data-testid="stMarkdownContainer"] p,
       div[data-testid="stMarkdownContainer"] li {
