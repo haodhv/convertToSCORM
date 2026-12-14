@@ -145,9 +145,9 @@ def call_gemini_with_fallback(
     status_callback=None,
 ) -> tuple[str, str]:
     fallback_candidates = [
+        "gemini-3.8-flash",
         "gemini-2.5-flash",
         "gemini-2.5-flash-lite",
-        "gemini-2.0-flash",
     ]
     models_chain = [primary_model.strip()] if primary_model and primary_model.strip() else []
     for candidate in fallback_candidates:
@@ -808,9 +808,9 @@ with st.sidebar:
     gemini_model_choice = st.selectbox(
         "Mô hình Gemini ưu tiên",
         options=[
+            ("Gemini 3.8 Flash (Mới nhất, khuyến nghị bởi Google)", "gemini-3.8-flash"),
             ("Gemini 2.5 Flash (Cân bằng, tự dự phòng khi lỗi/hết lượt)", "gemini-2.5-flash"),
             ("Gemini 2.5 Flash-Lite (Siêu nhanh, hạn mức lớn)", "gemini-2.5-flash-lite"),
-            ("Gemini 2.0 Flash (Dự phòng ổn định)", "gemini-2.0-flash"),
             ("Tùy chỉnh (nhập tên mô hình Gemini khác)", "custom"),
         ],
         format_func=lambda x: x[0],
@@ -818,9 +818,9 @@ with st.sidebar:
     if gemini_model_choice == "custom":
         gemini_model = st.text_input(
             "Tên mô hình Gemini tùy chỉnh",
-            value="gemini-2.5-flash",
-            placeholder="Ví dụ: gemini-2.5-flash, gemini-2.0-flash...",
-        ).strip() or "gemini-2.5-flash"
+            value="gemini-3.8-flash",
+            placeholder="Ví dụ: gemini-3.8-flash, gemini-2.5-flash...",
+        ).strip() or "gemini-3.8-flash"
     else:
         gemini_model = gemini_model_choice
 
