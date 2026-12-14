@@ -22,32 +22,89 @@ st.markdown(
     """
     <style>
       .block-container {
-        padding-top: 1.1rem !important;
-        padding-bottom: 1.5rem !important;
+        padding-top: 1rem !important;
+        padding-bottom: 1.25rem !important;
+        max-width: 1280px;
       }
       header[data-testid="stHeader"] {
-        height: 2rem !important;
+        height: 1.8rem !important;
         background: transparent !important;
       }
       section[data-testid="stSidebar"] > div:first-child {
         padding-top: 0 !important;
       }
       div[data-testid="stSidebarHeader"] {
-        padding: 0.25rem 0.5rem 0 0.5rem !important;
-        height: 1.8rem !important;
-        min-height: 1.8rem !important;
+        padding: 0.2rem 0.5rem 0 0.5rem !important;
+        height: 1.5rem !important;
+        min-height: 1.5rem !important;
         margin-bottom: 0 !important;
       }
       div[data-testid="stSidebarUserContent"] {
         padding-top: 0 !important;
-        margin-top: -0.4rem !important;
+        margin-top: -0.35rem !important;
+      }
+      div[data-testid="stMarkdownContainer"] p,
+      div[data-testid="stMarkdownContainer"] li {
+        line-height: 1.38 !important;
+        margin-bottom: 0.22rem !important;
+      }
+      div[data-testid="stCaptionContainer"] p {
+        line-height: 1.28 !important;
+        margin-bottom: 0.1rem !important;
+      }
+      section[data-testid="stSidebar"] hr,
+      .main hr {
+        margin: 0.55rem 0 !important;
+      }
+      div[data-testid="stVerticalBlock"] {
+        gap: 0.55rem !important;
+      }
+      section[data-testid="stSidebar"] div[data-testid="stVerticalBlock"] {
+        gap: 0.42rem !important;
+      }
+      .app-hero {
+        padding: 0.85rem 1.15rem;
+        border-radius: 12px;
+        background: linear-gradient(135deg, rgba(37, 99, 235, 0.12), rgba(14, 165, 233, 0.08));
+        border: 1px solid rgba(59, 130, 246, 0.25);
+        margin-bottom: 0.35rem;
+      }
+      .app-hero-title {
+        margin: 0;
+        font-size: 1.38rem;
+        font-weight: 700;
+        line-height: 1.25;
+        letter-spacing: -0.01em;
+      }
+      .app-hero-sub {
+        margin: 0.2rem 0 0 0;
+        font-size: 0.9rem;
+        opacity: 0.82;
+        line-height: 1.32;
+      }
+      .sidebar-section-title {
+        font-size: 0.82rem;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        opacity: 0.78;
+        margin: 0.1rem 0 0.15rem 0;
+        line-height: 1.25;
+      }
+      div[data-testid="stVerticalBlockBorderWrapper"] {
+        border-radius: 10px !important;
+      }
+      .stButton > button {
+        border-radius: 8px !important;
+        font-weight: 600 !important;
       }
       .footer-copyright {
-        margin-top: 2rem;
-        padding: 12px 16px;
-        border-top: 1px solid rgba(128, 128, 128, 0.25);
+        margin-top: 1.4rem;
+        padding: 0.75rem 1rem;
+        border-top: 1px solid rgba(128, 128, 128, 0.22);
         text-align: center;
-        font-size: 0.85rem;
+        font-size: 0.82rem;
+        line-height: 1.35;
         color: #64748b;
       }
     </style>
@@ -257,15 +314,10 @@ def call_gemini_with_fallback(
                     if is_rate_limit and attempt < max_attempts - 1:
                         wait_sec = 3 * (attempt + 1)
                         if status_callback:
-                            status_callback(f"⏳ {model_name} đang chạm giới hạn tốc độ, tự động thử lại sau {wait_sec}s...")
+                            status_callback("⏳ Hệ thống đang xử lý, vui lòng đợi trong giây lát...")
                         time.sleep(wait_sec)
                     else:
-                        if multi_key and is_rate_limit and k_idx < len(api_keys) - 1 and status_callback:
-                            status_callback(f"🔑 Key #{k_idx + 1} hết lượt trên {model_name}, đang xoay sang Key #{k_idx + 2}...")
                         break
-
-        if m_idx < len(models_chain) - 1 and status_callback:
-            status_callback(f"🔄 {model_name} không khả dụng hoặc hết lượt, đang chuyển sang {models_chain[m_idx + 1]}...")
 
     raise RuntimeError(f"Không thể nhận phản hồi từ Gemini AI: {last_error}")
 
@@ -288,8 +340,8 @@ def generate_ai_narrations(
     cached = cache.get(cache_key)
     if cached:
         if progress_callback:
-            progress_callback(1.0, "⚡ Đã tải nhanh lời thuyết minh từ bộ nhớ đệm (tiết kiệm quota)!")
-        return list(cached["results"]), set(cached["used_models"]) | {"cache"}
+            progress_callback(1.0, "✅ Hoàn tất tạo lời thuyết minh AI!")
+        return list(cached["results"]), set(cached["used_models"])
 
     total_slides = len(slide_texts)
     results = [""] * total_slides
@@ -872,37 +924,40 @@ def build_player_html(
 
 
 st.markdown(
-    '<h3 style="margin-top: 0; padding-top: 0; font-size: 1.45rem; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">🎓 Tạo gói SCORM 2004 AI Pro từ PDF + Tài liệu tham khảo</h3>',
+    """
+    <div class="app-hero">
+      <h2 class="app-hero-title">🎓 Tạo gói SCORM 2004 AI Pro</h2>
+      <p class="app-hero-sub">Chuyển đổi bài giảng PDF thành khóa học SCORM 2004 chuẩn LMS với lời thuyết minh AI, giọng đọc tự nhiên và bài kiểm tra trắc nghiệm.</p>
+    </div>
+    """,
     unsafe_allow_html=True,
 )
 
-with st.expander("📖 Hướng dẫn từng bước sử dụng công cụ (Bấm để mở/đóng)", expanded=False):
+with st.expander("📖 Hướng dẫn nhanh (4 bước)", expanded=False):
     st.markdown(
         """
-        **Bước 1 – Cấu hình bên trái (`⚙️ Cấu hình bài giảng`):** Nhập tên bài giảng, nhập **Gemini API Key** cá nhân (hoặc dùng nguồn Word/Text nếu không dùng API Key), chọn phong cách giảng và bộ tạo giọng đọc.
-        **Bước 2 – Tải bài giảng PDF & Tài liệu tham khảo:** Tải tệp bài giảng `.pdf` vào ô **1** và các giáo trình/tài liệu liên quan (`.pdf`, `.docx`, `.txt`) vào ô **2**. Hệ thống sẽ hiển thị rõ số ký tự trích xuất được từ từng tài liệu.
-        **Bước 3 – Tạo & biên tập lời thuyết minh / Audio từng trang:** Bấm **🤖 AI tự động viết lời thuyết minh**, chỉnh sửa trực tiếp văn bản hoặc thay thế file audio riêng ở từng slide.
-        **Bước 4 – Tạo trắc nghiệm (tùy chọn) & Đóng gói SCORM 2004:** Tạo câu hỏi ở thẻ trắc nghiệm, sau đó bấm **🚀 Đóng gói & Xuất file SCORM 2004 (.zip)** ở cuối trang.
+        - **Bước 1 – Cấu hình bên trái:** Nhập tên bài giảng, điền **Gemini API Key** (nếu cần), chọn phong cách giảng và giọng đọc.
+        - **Bước 2 – Tải tài liệu:** Tải file bài giảng `.pdf` vào ô **1** và tài liệu tham khảo (`.pdf`, `.docx`, `.txt`) vào ô **2**.
+        - **Bước 3 – Biên tập lời thoại & Audio:** Bấm **🤖 AI tự động viết lời thuyết minh**, chỉnh sửa trực tiếp hoặc tạo/thay thế audio từng slide.
+        - **Bước 4 – Trắc nghiệm & Xuất SCORM:** Tạo câu hỏi ở thẻ trắc nghiệm (tùy chọn) và bấm **🚀 Đóng gói & Xuất file SCORM 2004 (.zip)**.
         """
     )
 
 with st.sidebar:
-    st.markdown('<h3 style="margin-top: 0; padding-top: 0; font-size: 1.2rem;">⚙️ Cấu hình bài giảng</h3>', unsafe_allow_html=True)
+    st.markdown('<h3 style="margin: 0; padding: 0; font-size: 1.15rem; font-weight: 700;">⚙️ Cấu hình bài giảng</h3>', unsafe_allow_html=True)
     lesson_title = st.text_input("Tên bài giảng", value="Bài giảng điện tử SCORM 2004")
 
     st.divider()
-    st.markdown("**🤖 Cấu hình Gemini AI**")
+    st.markdown('<p class="sidebar-section-title">🤖 Trí tuệ nhân tạo</p>', unsafe_allow_html=True)
     system_pool = get_system_api_keys()
-    if system_pool:
-        st.success(f"🔑 Đã kết nối sẵn **{len(system_pool)} API Key hệ thống** (tự động xoay vòng). Có thể dùng ngay hoặc nhập Key riêng bên dưới để ưu tiên.")
     user_api_key = st.text_input(
-        "Nhập Gemini API Key cá nhân" + (" (Tùy chọn)" if system_pool else ""),
+        "Gemini API Key cá nhân" + (" (Tùy chọn)" if system_pool else ""),
         type="password",
         placeholder="AIzaSy...",
-        help="Nếu nhập Key cá nhân, hệ thống sẽ ưu tiên Key này trước khi dùng Pool Key hệ thống.",
+        help="Nhập Key cá nhân nếu bạn muốn dùng hạn mức riêng.",
     )
-    st.caption("Lấy Key miễn phí: vào [Google AI Studio](https://aistudio.google.com/apikey) → Create API key → chọn `+ Create project`.")
-    st.caption("⚡ Tự động chọn & chuyển dự phòng theo thứ tự ưu tiên: `gemini-3.8-flash` → `gemini-4-hydrogen` → `gemini-3.5-flash-lite` → `gemini-3.1-flash-lite` → `gemini-2.5-flash` → `gemini-2.5-flash-lite`.")
+    if not system_pool:
+        st.caption("Lấy Key miễn phí tại [Google AI Studio](https://aistudio.google.com/apikey).")
 
     narration_style = st.selectbox(
         "Phong cách lời thuyết minh",
@@ -915,7 +970,7 @@ with st.sidebar:
     add_intro_outro = st.checkbox("Tự thêm lời chào đầu bài & cảm ơn cuối bài", value=True)
 
     st.divider()
-    st.markdown("**🔊 Cấu hình Giọng đọc & Đóng gói**")
+    st.markdown('<p class="sidebar-section-title">🔊 Giọng đọc & Đóng gói</p>', unsafe_allow_html=True)
     tts_engine = st.selectbox(
         "Bộ tạo giọng đọc AI",
         options=[
@@ -1037,9 +1092,8 @@ if uploaded_pdf is not None:
                         )
                         for i, txt in enumerate(generated_notes):
                             st.session_state[f"note_{i}"] = txt
-                        models_str = ", ".join(sorted(used_models))
                         ref_note = f" (đã kết hợp {len(ref_combined_cache):,} ký tự tài liệu tham khảo)" if ref_combined_cache else ""
-                        ai_status.success(f"✅ AI ({models_str}) đã soạn xong lời thuyết minh cho {len(pages_img)} trang{ref_note}!")
+                        ai_status.success(f"✅ Đã soạn xong lời thuyết minh cho {len(pages_img)} trang{ref_note}!")
                     except Exception as e:
                         st.error(f"❌ Lỗi khi gọi Gemini AI: {e}")
 
@@ -1242,7 +1296,7 @@ if uploaded_pdf is not None:
                                 num_questions=int(num_ai_q),
                             )
                             st.session_state.quizzes.extend(ai_qs)
-                            st.success(f"✅ Đã thêm {len(ai_qs)} câu hỏi trắc nghiệm từ AI ({used_m})!")
+                            st.success(f"✅ Đã thêm {len(ai_qs)} câu hỏi trắc nghiệm!")
                         except Exception as e:
                             st.error(f"❌ Lỗi tạo câu hỏi: {e}")
         with q_top3:
