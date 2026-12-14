@@ -137,20 +137,25 @@ def _clean_json_text(raw_text: str) -> str:
     return cleaned.strip()
 
 
+FREE_GEMINI_MODELS = [
+    "gemini-3.8-flash",
+    "gemini-4-hydrogen",
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemini-2.5-flash",
+    "gemini-2.5-flash-lite",
+]
+
+
 def call_gemini_with_fallback(
     client: genai.Client,
-    primary_model: str,
     prompt: str,
+    primary_model: str = "",
     temperature: float = 0.45,
     status_callback=None,
 ) -> tuple[str, str]:
-    fallback_candidates = [
-        "gemini-3.8-flash",
-        "gemini-2.5-flash",
-        "gemini-2.5-flash-lite",
-    ]
     models_chain = [primary_model.strip()] if primary_model and primary_model.strip() else []
-    for candidate in fallback_candidates:
+    for candidate in FREE_GEMINI_MODELS:
         if candidate not in models_chain:
             models_chain.append(candidate)
 
@@ -189,7 +194,6 @@ def call_gemini_with_fallback(
 
 def generate_ai_narrations(
     api_key: str,
-    model_name: str,
     slide_texts: list[str],
     ref_text: str,
     style_instruction: str,
@@ -256,7 +260,6 @@ DANH SÁCH CÁC SLIDE CẦN BIÊN SOẠN:
 
         raw_json, actual_model = call_gemini_with_fallback(
             client=client,
-            primary_model=model_name,
             prompt=prompt,
             temperature=0.45,
             status_callback=lambda msg: progress_callback(start_idx / total_slides, msg) if progress_callback else None,
@@ -283,7 +286,6 @@ DANH SÁCH CÁC SLIDE CẦN BIÊN SOẠN:
 
 def generate_ai_quizzes(
     api_key: str,
-    model_name: str,
     slide_texts: list[str],
     ref_text: str,
     num_questions: int = 5,
@@ -313,7 +315,6 @@ Trả về một mảng JSON gồm {num_questions} phần tử, mỗi phần t�
 
     raw_json, actual_model = call_gemini_with_fallback(
         client=client,
-        primary_model=model_name,
         prompt=prompt,
         temperature=0.3,
     )
@@ -439,22 +440,16 @@ def generate_audio_bytes(
             with open(tmp_path, "rb") as f:
                 return f.read(), "gTTS"
 
-        voices_to_try = [voice]
-        alt_voice = "vi-VN-NamMinhNeural" if voice == "vi-VN-HoaiMyNeural" else "vi-VN-HoaiMyNeural"
-        if engine == "edge_auto":
-            voices_to_try.append(alt_voice)
-
         last_err = None
-        for v in voices_to_try:
-            for attempt in range(2):
-                try:
-                    _run_async(_edge_tts_attempt(clean_text, v, rate, tmp_path))
-                    if os.path.exists(tmp_path) and os.path.getsize(tmp_path) > 0:
-                        with open(tmp_path, "rb") as f:
-                            return f.read(), f"edge-tts ({v})"
-                except Exception as e:
-                    last_err = e
-                    time.sleep(1.0 * (attempt + 1))
+        for attempt in range(3):
+            try:
+                _run_async(_edge_tts_attempt(clean_text, voice, rate, tmp_path))
+                if os.path.exists(tmp_path) and os.path.getsize(tmp_path) > 0:
+                    with open(tmp_path, "rb") as f:
+                        return f.read(), f"edge-tts ({voice})"
+            except Exception as e:
+                last_err = e
+                time.sleep(1.0 * (attempt + 1))
 
         if engine == "edge_auto":
             try:
@@ -804,25 +799,7 @@ with st.sidebar:
         help="Mỗi người dùng nhập API Key cá nhân để dùng hạn mức miễn phí riêng.",
     )
     st.caption("Lấy Key miễn phí: vào [Google AI Studio](https://aistudio.google.com/apikey) → Create API key → chọn `+ Create project`.")
-
-    gemini_model_choice = st.selectbox(
-        "Mô hình Gemini ưu tiên",
-        options=[
-            ("Gemini 3.8 Flash (Mới nhất, khuyến nghị bởi Google)", "gemini-3.8-flash"),
-            ("Gemini 2.5 Flash (Cân bằng, tự dự phòng khi lỗi/hết lượt)", "gemini-2.5-flash"),
-            ("Gemini 2.5 Flash-Lite (Siêu nhanh, hạn mức lớn)", "gemini-2.5-flash-lite"),
-            ("Tùy chỉnh (nhập tên mô hình Gemini khác)", "custom"),
-        ],
-        format_func=lambda x: x[0],
-    )[1]
-    if gemini_model_choice == "custom":
-        gemini_model = st.text_input(
-            "Tên mô hình Gemini tùy chỉnh",
-            value="gemini-3.8-flash",
-            placeholder="Ví dụ: gemini-3.8-flash, gemini-2.5-flash...",
-        ).strip() or "gemini-3.8-flash"
-    else:
-        gemini_model = gemini_model_choice
+    st.caption("⚡ Tự động chọn & chuyển dự phòng theo thứ tự ưu tiên: `gemini-3.8-flash` → `gemini-4-hydrogen` → `gemini-3.5-flash-lite` → `gemini-3.1-flash-lite` → `gemini-2.5-flash` → `gemini-2.5-flash-lite`.")
 
     narration_style = st.selectbox(
         "Phong cách lời thuyết minh",
@@ -839,9 +816,9 @@ with st.sidebar:
     tts_engine = st.selectbox(
         "Bộ tạo giọng đọc AI",
         options=[
-            ("Google TTS tiếng Việt (Ổn định nhất trên mạng)", "gtts"),
-            ("Tự động (Ưu tiên Edge-TTS, lỗi tự chuyển Google TTS)", "edge_auto"),
-            ("Chỉ dùng Microsoft Edge-TTS", "edge_only"),
+            ("Tự động (Ưu tiên Edge-TTS Nam/Nữ, lỗi tự chuyển Google TTS)", "edge_auto"),
+            ("Chỉ dùng Microsoft Edge-TTS (Giữ đúng giọng Nam/Nữ)", "edge_only"),
+            ("Google TTS tiếng Việt (Chỉ có 1 giọng Nữ mặc định)", "gtts"),
         ],
         format_func=lambda x: x[0],
     )[1]
@@ -855,11 +832,26 @@ with st.sidebar:
         format_func=lambda x: x[0],
     )[1]
 
+    if tts_engine == "gtts" and voice_option == "vi-VN-NamMinhNeural":
+        st.warning("⚠️ Google TTS chỉ có 1 giọng **Nữ** mặc định. Để đọc giọng **Nam (Nam Minh)**, hãy chọn **Edge-TTS** ở mục *Bộ tạo giọng đọc AI* phía trên.")
+
     speech_rate = st.select_slider(
         "Tốc độ đọc",
         options=["-20%", "-10%", "+0%", "+10%", "+20%"],
         value="+0%",
     )
+
+    current_tts_config = (tts_engine, voice_option, speech_rate)
+    if "last_tts_config" not in st.session_state:
+        st.session_state.last_tts_config = current_tts_config
+    elif st.session_state.last_tts_config != current_tts_config:
+        st.session_state.last_tts_config = current_tts_config
+        if "slide_audios" in st.session_state:
+            st.session_state.slide_audios = {
+                k: v
+                for k, v in st.session_state.slide_audios.items()
+                if v.get("is_custom") or v.get("is_upload")
+            }
     img_dpi = st.selectbox("Độ nét ảnh slide (DPI)", options=[120, 150, 200], index=1)
     pass_percent = st.slider("Điểm đạt trắc nghiệm (%)", min_value=50, max_value=100, value=80, step=5)
     require_audio_finish = st.checkbox("Khóa nút Trang sau cho đến khi nghe hết audio", value=False)
@@ -933,7 +925,6 @@ if uploaded_pdf is not None:
                     try:
                         generated_notes, used_models = generate_ai_narrations(
                             api_key=user_api_key,
-                            model_name=gemini_model,
                             slide_texts=pages_text,
                             ref_text=ref_combined_cache,
                             style_instruction=narration_style,
@@ -1080,6 +1071,7 @@ if uploaded_pdf is not None:
                                     "bytes": up_aud.read(),
                                     "ext": ext,
                                     "source": f"File tải lên ({up_aud.name})",
+                                    "is_upload": True,
                                 }
                                 st.session_state[f"aud_uploaded_id_{idx}"] = aud_file_id
                                 st.rerun()
@@ -1114,6 +1106,7 @@ if uploaded_pdf is not None:
                                                 "bytes": aud_bytes,
                                                 "ext": "mp3",
                                                 "source": f"Tùy chỉnh ({used_eng}, {ov_rate})",
+                                                "is_custom": True,
                                             }
                                         st.rerun()
                                     except Exception as e:
@@ -1139,7 +1132,6 @@ if uploaded_pdf is not None:
                         try:
                             ai_qs, used_m = generate_ai_quizzes(
                                 api_key=user_api_key,
-                                model_name=gemini_model,
                                 slide_texts=pages_text,
                                 ref_text=ref_combined_cache,
                                 num_questions=int(num_ai_q),
@@ -1198,6 +1190,7 @@ if uploaded_pdf is not None:
             slides_meta = []
             asset_files = []
             export_audio_errors = []
+            export_fallback_warnings = []
             total = len(pages_img)
 
             for idx, img_bytes in enumerate(pages_img):
@@ -1219,7 +1212,7 @@ if uploaded_pdf is not None:
                     asset_files.append(audio_rel)
                 elif note_txt:
                     try:
-                        aud_bytes, _ = generate_audio_bytes(
+                        aud_bytes, used_eng = generate_audio_bytes(
                             note_txt,
                             voice_option,
                             speech_rate,
@@ -1230,6 +1223,8 @@ if uploaded_pdf is not None:
                             with open(os.path.join(tmp_dir, audio_rel), "wb") as f:
                                 f.write(aud_bytes)
                             asset_files.append(audio_rel)
+                            if voice_option == "vi-VN-NamMinhNeural" and "gTTS" in used_eng:
+                                export_fallback_warnings.append(f"Trang {idx + 1}: Edge-TTS lỗi nên đã chuyển sang {used_eng} (giọng nữ).")
                     except Exception as e:
                         export_audio_errors.append(f"Trang {idx + 1}: {e}")
                     time.sleep(0.25)
@@ -1258,6 +1253,9 @@ if uploaded_pdf is not None:
             if export_audio_errors:
                 status_text.warning("⚠️ Đã đóng gói SCORM 2004 nhưng một số trang không tạo được âm thanh.")
                 st.error("Các trang bị lỗi âm thanh khi đóng gói:\n- " + "\n- ".join(export_audio_errors))
+            elif export_fallback_warnings:
+                status_text.warning("⚠️ Đã đóng gói SCORM 2004, nhưng Edge-TTS gặp lỗi ở một số trang nên đã tự chuyển sang Google TTS (giọng nữ).")
+                st.warning("\n- ".join(export_fallback_warnings))
             else:
                 status_text.success("✅ Hoàn tất! Bạn có thể tải gói SCORM 2004 bên dưới.")
             st.download_button(
