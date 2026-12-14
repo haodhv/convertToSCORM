@@ -16,7 +16,6 @@ import streamlit as st
 
 st.set_page_config(page_title="PDF sang SCORM 2004 AI Pro", layout="wide")
 
-# --- TỐI ƯU GIAO DIỆN GỌN GÀNG, GIỮ NÚT ẨN/HIỆN SIDEBAR ---
 st.markdown(
     """
     <style>
@@ -55,15 +54,16 @@ st.markdown(
 )
 
 
-# --- HÀM TRÍCH XUẤT VĂN BẢN TỪ TÀI LIỆU THAM KHẢO (.PDF, .DOCX, .TXT) ---
-def extract_reference_texts(uploaded_files) -> str:
+def extract_reference_details(uploaded_files) -> tuple[str, list[dict]]:
     if not uploaded_files:
-        return ""
+        return "", []
     all_chunks = []
+    file_stats = []
     for f in uploaded_files:
         f.seek(0)
         name_lower = f.name.lower()
         text = ""
+        err_msg = ""
         try:
             if name_lower.endswith(".txt"):
                 text = f.read().decode("utf-8", errors="ignore")
@@ -81,30 +81,65 @@ def extract_reference_texts(uploaded_files) -> str:
                 parts = [page.get_text("text").strip() for page in pdf_doc if page.get_text("text").strip()]
                 text = "\n".join(parts)
         except Exception as e:
-            text = f"[Lỗi đọc tệp {f.name}: {e}]"
+            err_msg = str(e)
 
-        if text.strip():
-            all_chunks.append(f"=== TÀI LIỆU: {f.name} ===\n{text.strip()}")
+        clean_t = text.strip()
+        file_stats.append({
+            "name": f.name,
+            "chars": len(clean_t),
+            "error": err_msg,
+        })
+        if clean_t:
+            all_chunks.append(f"=== TÀI LIỆU THAM KHẢO: {f.name} ===\n{clean_t}")
 
     combined = "\n\n".join(all_chunks)
-    return combined[:60000]
+    return combined[:90000], file_stats
 
 
-# --- HÀM GỌI GEMINI CÓ TỰ ĐỘNG THỬ LẠI KHI LỖI 429 & TỰ CHUYỂN MÔ HÌNH DỰ PHÒNG ---
+def select_relevant_ref_for_batch(ref_text: str, slides_payload: list[dict], max_chars: int = 32000) -> str:
+    if not ref_text.strip():
+        return ""
+    if len(ref_text) <= max_chars:
+        return ref_text
+
+    # Tách tài liệu thành các đoạn và ưu tiên đoạn chứa từ khóa xuất hiện trong cụm slide hiện tại
+    batch_words = set(
+        w.lower()
+        for item in slides_payload
+        for w in re.findall(r"\w{3,}", item["slide_content"])
+    )
+    paragraphs = [p.strip() for p in ref_text.split("\n") if p.strip()]
+    scored = []
+    for idx, p in enumerate(paragraphs):
+        p_words = set(w.lower() for w in re.findall(r"\w{3,}", p))
+        overlap = len(batch_words & p_words)
+        scored.append((overlap, idx, p))
+
+    scored.sort(key=lambda x: (-x[0], x[1]))
+    selected = []
+    total_len = 0
+    for _, idx, p in scored:
+        if total_len + len(p) + 1 > max_chars:
+            continue
+        selected.append((idx, p))
+        total_len += len(p) + 1
+
+    selected.sort(key=lambda x: x[0])
+    return "\n".join(p for _, p in selected)
+
+
 def call_gemini_with_fallback(
     client: genai.Client,
     primary_model: str,
     prompt: str,
-    temperature: float = 0.4,
+    temperature: float = 0.45,
     status_callback=None,
 ) -> tuple[str, str]:
-    fallback_candidates = [
-        primary_model,
-        "gemini-2.5-flash",
-        "gemini-3.5-flash",
-        "gemini-3.5-flash-lite",
-    ]
-    models_chain = list(dict.fromkeys(fallback_candidates))
+    models_chain = [primary_model]
+    if primary_model == "gemini-2.5-flash":
+        models_chain.append("gemini-2.5-flash-lite")
+    elif primary_model == "gemini-2.5-flash-lite":
+        models_chain.append("gemini-2.5-flash")
 
     last_error = None
     for m_idx, model_name in enumerate(models_chain):
@@ -128,18 +163,17 @@ def call_gemini_with_fallback(
                 if is_rate_limit and attempt < 2:
                     wait_sec = 4 * (attempt + 1)
                     if status_callback:
-                        status_callback(f"⏳ Mô hình {model_name} đang chạm giới hạn tốc độ, tự động thử lại sau {wait_sec}s (lần {attempt + 2}/3)...")
+                        status_callback(f"⏳ {model_name} đang chạm giới hạn tốc độ, tự động thử lại sau {wait_sec}s...")
                     time.sleep(wait_sec)
                 else:
                     break
 
-        if m_idx + 1 < len(models_chain) and status_callback:
-            status_callback(f"🔄 {model_name} tạm quá tải/hết lượt, đang tự động chuyển sang {models_chain[m_idx + 1]}...")
+        if m_idx == 0 and len(models_chain) > 1 and status_callback:
+            status_callback(f"🔄 Đang chuyển sang mô hình dự phòng {models_chain[1]}...")
 
-    raise RuntimeError(f"Không thể nhận phản hồi từ Gemini AI sau khi đã thử dự phòng: {last_error}")
+    raise RuntimeError(f"Không thể nhận phản hồi từ Gemini AI: {last_error}")
 
 
-# --- HÀM GỌI GEMINI AI TỰ ĐỘNG TẠO LỜI THUYẾT MINH THEO CỤM SLIDE ---
 def generate_ai_narrations(
     api_key: str,
     model_name: str,
@@ -153,14 +187,14 @@ def generate_ai_narrations(
     total_slides = len(slide_texts)
     results = [""] * total_slides
     used_models = set()
-    batch_size = 15
+    batch_size = 12
 
     for start_idx in range(0, total_slides, batch_size):
         end_idx = min(start_idx + batch_size, total_slides)
         if progress_callback:
             progress_callback(
                 start_idx / total_slides,
-                f"🤖 AI đang soạn lời giảng cho trang {start_idx + 1} đến {end_idx}/{total_slides}...",
+                f"🤖 AI đang đối chiếu tài liệu & soạn lời giảng trang {start_idx + 1} đến {end_idx}/{total_slides}...",
             )
 
         slides_payload = []
@@ -171,31 +205,39 @@ def generate_ai_narrations(
                 "slide_content": raw_s if raw_s else "(Slide chỉ có hình ảnh/sơ đồ hoặc tiêu đề ngắn)",
             })
 
-        ref_section = (
-            f"TÀI LIỆU THAM KHẢO LIÊN QUAN (dùng để giải thích sâu hơn, bổ sung ví dụ và thuật ngữ chính xác):\n{ref_text[:35000]}\n\n"
-            if ref_text.strip()
-            else "Không có tài liệu tham khảo đính kèm. Hãy bám sát nội dung trên từng slide.\n\n"
-        )
+        relevant_ref = select_relevant_ref_for_batch(ref_text, slides_payload, max_chars=32000)
+
+        if relevant_ref.strip():
+            ref_block = f"""NGUỒN TÀI LIỆU THAM KHẢO CHÍNH THỨC (BẮT BUỘC SỬ DỤNG):
+{relevant_ref}
+
+NHIỆM VỤ KẾT HỢP TÀI LIỆU (RẤT QUAN TRỌNG):
+- Slide bài giảng chỉ chứa các ý tóm tắt/tiêu đề ngắn. Bạn BẮT BUỘC phải đối chiếu tiêu đề và từ khóa của từng slide với NGUỒN TÀI LIỆU THAM KHẢO ở trên.
+- Trích xuất các định nghĩa chuẩn xác, luận điểm giải thích sâu, quy trình chi tiết, số liệu hoặc ví dụ cụ thể có trong tài liệu tham khảo để đưa vào lời thuyết minh cho từng slide.
+- Tuyệt đối KHÔNG chỉ đọc lại hoặc diễn giải quanh quẩn mấy chữ ngắn ngủi trên slide khi trong tài liệu tham khảo có nội dung giải thích cho phần đó."""
+        else:
+            ref_block = "Không có tài liệu tham khảo đính kèm. Hãy phân tích và giảng giải mở rộng dựa trên nội dung từng slide."
 
         intro_outro_rule = ""
         if add_intro_outro:
             if start_idx == 0:
-                intro_outro_rule += "- Riêng Slide 1 (trang mở đầu): hãy bắt đầu bằng lời chào thân thiện tới người học và giới thiệu tên bài học một cách tự nhiên.\n"
+                intro_outro_rule += "- Riêng Slide 1: mở đầu bằng lời chào thân thiện tới người học và giới thiệu tên bài học.\n"
             if end_idx == total_slides:
-                intro_outro_rule += f"- Riêng Slide {total_slides} (trang cuối cùng): hãy tóm tắt ngắn gọn thông điệp chính và gửi lời cảm ơn người học đã theo dõi bài giảng.\n"
+                intro_outro_rule += f"- Riêng Slide {total_slides}: tóm tắt thông điệp chính và gửi lời cảm ơn người học đã theo dõi bài giảng.\n"
 
-        prompt = f"""Bạn là một giảng viên/giáo viên giàu kinh nghiệm đang biên soạn lời thuyết minh (kịch bản đọc audio) cho bài giảng điện tử E-Learning (tổng cộng {total_slides} slide).
+        prompt = f"""Bạn là giảng viên chuyên ngành đang biên soạn lời thuyết minh (kịch bản đọc audio) cho bài giảng điện tử E-Learning gồm {total_slides} slide.
 
-{ref_section}YÊU CẦU PHONG CÁCH GIẢNG:
+{ref_block}
+
+YÊU CẦU PHONG CÁCH GIẢNG:
 {style_instruction}
 
 QUY TẮC BẮT BUỘC:
-1. Viết lời thuyết minh bằng tiếng Việt tự nhiên, mạch lạc, dùng văn nói sư phạm dễ nghe để phần mềm đọc thành giọng nói (TTS).
-2. Không dùng ký tự đặc biệt như dấu sao (*), dấu thăng (#), gạch đầu dòng hay ký hiệu markdown trong lời thoại. Viết thành các câu văn hoàn chỉnh, có dấu chấm, dấu phẩy ngắt nghỉ hợp lý.
-3. Giải thích rõ ý chính của từng slide kết hợp kiến thức từ tài liệu tham khảo (nếu có), tránh đọc vẹt nguyên văn từng gạch đầu dòng.
-{intro_outro_rule}4. Trả về KẾT QUẢ DUY NHẤT dưới dạng một mảng JSON hợp lệ gồm các object có 2 trường: "slide_number" (số nguyên) và "narration" (chuỗi lời thuyết minh).
+1. Viết bằng tiếng Việt tự nhiên, mạch lạc, dùng văn nói sư phạm để phần mềm đọc thành giọng nói (TTS).
+2. Không dùng ký tự đặc biệt (*, #, -, •) hay định dạng markdown. Viết thành câu văn hoàn chỉnh có dấu chấm, dấu phẩy ngắt nghỉ rõ ràng.
+{intro_outro_rule}3. Trả về KẾT QUẢ DUY NHẤT là một mảng JSON hợp lệ gồm các object có 2 trường: "slide_number" (số nguyên) và "narration" (chuỗi lời thuyết minh).
 
-DANH SÁCH CÁC SLIDE CẦN VIẾT THUYẾT MINH:
+DANH SÁCH CÁC SLIDE CẦN BIÊN SOẠN:
 {json.dumps(slides_payload, ensure_ascii=False)}
 """
 
@@ -203,7 +245,7 @@ DANH SÁCH CÁC SLIDE CẦN VIẾT THUYẾT MINH:
             client=client,
             primary_model=model_name,
             prompt=prompt,
-            temperature=0.4,
+            temperature=0.45,
             status_callback=lambda msg: progress_callback(start_idx / total_slides, msg) if progress_callback else None,
         )
         used_models.add(actual_model)
@@ -219,14 +261,13 @@ DANH SÁCH CÁC SLIDE CẦN VIẾT THUYẾT MINH:
                 results[s_num] = narr
 
         if end_idx < total_slides:
-            time.sleep(1.0)
+            time.sleep(1.5)
 
     if progress_callback:
         progress_callback(1.0, "✅ Hoàn tất tạo lời thuyết minh AI!")
     return results, used_models
 
 
-# --- HÀM GỌI GEMINI AI TẠO CÂU HỎI TRẮC NGHIỆM ---
 def generate_ai_quizzes(
     api_key: str,
     model_name: str,
@@ -237,15 +278,15 @@ def generate_ai_quizzes(
     client = genai.Client(api_key=api_key.strip())
     combined_slides = "\n".join(
         [f"Slide {i + 1}: {t.strip()}" for i, t in enumerate(slide_texts) if t.strip()]
-    )[:25000]
+    )[:20000]
 
-    prompt = f"""Dựa trên nội dung bài giảng và tài liệu tham khảo dưới đây, hãy tạo đúng {num_questions} câu hỏi trắc nghiệm khách quan (4 lựa chọn A, B, C, D, chỉ có 1 đáp án đúng) để kiểm tra mức độ hiểu bài của người học.
+    prompt = f"""Dựa trên nội dung bài giảng và tài liệu tham khảo dưới đây, hãy tạo đúng {num_questions} câu hỏi trắc nghiệm khách quan (4 lựa chọn A, B, C, D, chỉ có 1 đáp án đúng) để kiểm tra mức độ hiểu bài của người học. Ưu tiên khai thác các kiến thức trọng tâm từ cả bài giảng và tài liệu tham khảo.
 
 NỘI DUNG BÀI GIẢNG:
 {combined_slides}
 
 TÀI LIỆU THAM KHẢO:
-{ref_text[:20000]}
+{ref_text[:25000]}
 
 YÊU CẦU ĐỊNH DẠNG JSON BẮT BUỘC:
 Trả về một mảng JSON gồm {num_questions} phần tử, mỗi phần tử có cấu trúc chính xác:
@@ -280,7 +321,6 @@ Trả về một mảng JSON gồm {num_questions} phần tử, mỗi phần t�
     return clean_quizzes, actual_model
 
 
-# --- HÀM ĐỌC KỊCH BẢN THỦ CÔNG TỪ FILE DOCX HOẶC TXT ---
 def parse_script_file(uploaded_file, num_pages: int) -> tuple[list[str], int]:
     notes = [""] * num_pages
     uploaded_file.seek(0)
@@ -316,7 +356,6 @@ def parse_script_file(uploaded_file, num_pages: int) -> tuple[list[str], int]:
     return notes, matched_count
 
 
-# --- HÀM XUẤT KỊCH BẢN RA FILE WORD (.DOCX) ĐỂ LƯU TRỮ ---
 def export_notes_to_docx(title: str, notes: list[str]) -> bytes:
     doc = Document()
     doc.add_heading(f"KỊCH BẢN THUYẾT MINH: {title}", level=1)
@@ -331,7 +370,6 @@ def export_notes_to_docx(title: str, notes: list[str]) -> bytes:
     return buf.getvalue()
 
 
-# --- HÀM TẠO GIỌNG ĐỌC AI TRẢ VỀ BYTES ĐỂ LƯU TRỰC TIẾP TRONG PHIÊN ---
 async def _edge_tts_attempt(text: str, voice: str, rate: str, output_path: str):
     communicate = edge_tts.Communicate(
         text,
@@ -395,7 +433,6 @@ def generate_audio_bytes(
                 pass
 
 
-# --- HÀM TẠO IMSMANIFEST.XML CHUẨN SCORM 2004 (3RD EDITION) ---
 def build_imsmanifest(title: str, asset_files: list[str]) -> str:
     safe_title = (
         title.replace("&", "&amp;")
@@ -440,7 +477,6 @@ def build_imsmanifest(title: str, asset_files: list[str]) -> str:
 """
 
 
-# --- HÀM TẠO TRÌNH CHIẾU INDEX.HTML CÓ QUIZ & SCORM 2004 ---
 def build_player_html(
     title: str,
     slides_meta: list[dict],
@@ -698,34 +734,18 @@ def build_player_html(
 """
 
 
-# --- GIAO DIỆN CHÍNH STREAMLIT ---
 st.markdown(
     '<h3 style="margin-top: 0; padding-top: 0; font-size: 1.45rem; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">🎓 Tạo gói SCORM 2004 AI Pro từ PDF + Tài liệu tham khảo</h3>',
     unsafe_allow_html=True,
 )
 
-# --- HƯỚNG DẪN TỪNG BƯỚC SỬ DỤNG ---
 with st.expander("📖 Hướng dẫn từng bước sử dụng công cụ (Bấm để mở/đóng)", expanded=False):
     st.markdown(
         """
-        **Bước 1 – Chuẩn bị cấu hình ở thanh bên trái (`⚙️ Cấu hình bài giảng`):**
-        * Nhập **Tên bài giảng** hiển thị trên hệ thống LMS.
-        * *(Tùy chọn dùng AI)* Nhập **Gemini API Key** cá nhân (lấy miễn phí tại [Google AI Studio](https://aistudio.google.com/apikey)), chọn mô hình ưu tiên và phong cách viết lời giảng.
-        * Chọn **Bộ tạo giọng đọc AI** (khuyên dùng *Google TTS tiếng Việt* khi chạy online) và thiết lập **Điểm đạt trắc nghiệm (%)**.
-
-        **Bước 2 – Tải lên bài giảng PDF & Tài liệu tham khảo:**
-        * Tải tệp bài giảng định dạng **`.pdf`** (đã xuất từ PowerPoint hoặc Canva) vào ô **1**.
-        * *(Tùy chọn)* Tải thêm các giáo trình, đề cương, tài liệu liên quan (`.pdf`, `.docx`, `.txt`) vào ô **2** để AI có thêm kiến thức chuyên sâu khi biên soạn lời giảng và câu hỏi trắc nghiệm.
-
-        **Bước 3 – Tạo, biên tập lời thuyết minh & File thoại (Audio) từng trang:**
-        * Bấm **🤖 AI tự động viết lời thuyết minh** để AI soạn lời giảng cho toàn bộ các trang (hoặc tải file Word kịch bản có sẵn theo mẫu `Slide 1: ...`).
-        * Ở từng slide, bạn có thể sửa trực tiếp văn bản lời thoại, bấm **🎙️ Tạo / Cập nhật audio**, nghe kiểm tra, **⬇️ Tải audio** về chỉnh sửa hoặc tải lên tệp ghi âm riêng trong mục **🎧 Chỉnh sửa / Thay thế file thoại riêng**.
-
-        **Bước 4 – Tạo bài kiểm tra trắc nghiệm cuối bài (Tùy chọn):**
-        * Chuyển sang thẻ **📝 Câu hỏi trắc nghiệm cuối bài**, bấm **🤖 AI tự động tạo câu hỏi trắc nghiệm** (hoặc thêm thủ công) và kiểm tra đáp án đúng.
-
-        **Bước 5 – Đóng gói & Tải về chuẩn SCORM 2004:**
-        * Kéo xuống cuối trang, bấm **🚀 Đóng gói & Xuất file SCORM 2004 (.zip)**, chờ hoàn tất và bấm **⬇️ Tải xuống SCORM_2004_Lesson.zip** để tải lên hệ thống LMS (Moodle, Canvas, ViettelStudy, vnEdu...).
+        **Bước 1 – Cấu hình bên trái (`⚙️ Cấu hình bài giảng`):** Nhập tên bài giảng, nhập **Gemini API Key** cá nhân (hoặc dùng nguồn Word/Text nếu không dùng API Key), chọn phong cách giảng và bộ tạo giọng đọc.
+        **Bước 2 – Tải bài giảng PDF & Tài liệu tham khảo:** Tải tệp bài giảng `.pdf` vào ô **1** và các giáo trình/tài liệu liên quan (`.pdf`, `.docx`, `.txt`) vào ô **2**. Hệ thống sẽ hiển thị rõ số ký tự trích xuất được từ từng tài liệu.
+        **Bước 3 – Tạo & biên tập lời thuyết minh / Audio từng trang:** Bấm **🤖 AI tự động viết lời thuyết minh**, chỉnh sửa trực tiếp văn bản hoặc thay thế file audio riêng ở từng slide.
+        **Bước 4 – Tạo trắc nghiệm (tùy chọn) & Đóng gói SCORM 2004:** Tạo câu hỏi ở thẻ trắc nghiệm, sau đó bấm **🚀 Đóng gói & Xuất file SCORM 2004 (.zip)** ở cuối trang.
         """
     )
 
@@ -734,21 +754,20 @@ with st.sidebar:
     lesson_title = st.text_input("Tên bài giảng", value="Bài giảng điện tử SCORM 2004")
 
     st.divider()
-    st.markdown("**🤖 Cấu hình Gemini AI (Tự động viết lời giảng)**")
+    st.markdown("**🤖 Cấu hình Gemini AI**")
     user_api_key = st.text_input(
         "Nhập Gemini API Key của bạn",
         type="password",
         placeholder="AIzaSy...",
-        help="Mỗi người dùng nhập API Key cá nhân để sử dụng hạn mức miễn phí riêng, không bị hết lượt chung.",
+        help="Mỗi người dùng nhập API Key cá nhân để dùng hạn mức miễn phí riêng.",
     )
-    st.caption("Chưa có Key? [Lấy miễn phí tại Google AI Studio](https://aistudio.google.com/apikey) (chỉ mất 30 giây).")
+    st.caption("Lấy Key miễn phí: vào [Google AI Studio](https://aistudio.google.com/apikey) → Create API key → chọn `+ Create project`.")
 
     gemini_model = st.selectbox(
         "Mô hình Gemini ưu tiên",
         options=[
-            ("Gemini 2.5 Flash (Tự chuyển 3.5 Flash / Lite khi hết lượt)", "gemini-2.5-flash"),
-            ("Gemini 3.5 Flash-Lite (Thế hệ mới, siêu nhanh)", "gemini-3.5-flash-lite"),
-            ("Gemini 3.5 Flash (Thế hệ mới, cân bằng)", "gemini-3.5-flash"),
+            ("Gemini 2.5 Flash (Tự chuyển Flash-Lite khi hết lượt)", "gemini-2.5-flash"),
+            ("Gemini 2.5 Flash-Lite (Siêu nhanh, hạn mức lớn)", "gemini-2.5-flash-lite"),
         ],
         format_func=lambda x: x[0],
     )[1]
@@ -756,9 +775,9 @@ with st.sidebar:
     narration_style = st.selectbox(
         "Phong cách lời thuyết minh",
         options=[
-            "Sư phạm chuẩn mực, giải thích rõ ràng, mạch lạc (khoảng 3-5 câu/slide)",
-            "Ngắn gọn, súc tích, đi thẳng vào trọng tâm (khoảng 2-3 câu/slide)",
-            "Giảng giải chuyên sâu, phân tích kỹ và liên hệ thực tiễn (khoảng 5-7 câu/slide)",
+            "Sư phạm chuẩn mực, giải thích rõ ràng, khai thác sâu định nghĩa và ví dụ từ tài liệu tham khảo (khoảng 4-6 câu/slide)",
+            "Ngắn gọn, súc tích, chắt lọc ý chính từ slide và tài liệu (khoảng 2-3 câu/slide)",
+            "Giảng giải chuyên sâu, phân tích kỹ thuật ngữ và dẫn chứng từ tài liệu tham khảo (khoảng 6-8 câu/slide)",
         ],
     )
     add_intro_outro = st.checkbox("Tự thêm lời chào đầu bài & cảm ơn cuối bài", value=True)
@@ -796,16 +815,28 @@ with st.sidebar:
     st.divider()
     st.caption("© 2026 Công cụ Tạo bài giảng SCORM 2004 AI Pro. Phát triển hỗ trợ giảng dạy số.")
 
-# --- BƯỚC 1: TẢI BÀI GIẢNG PDF & TÀI LIỆU LIÊN QUAN ---
 col_up1, col_up2 = st.columns(2)
 with col_up1:
     uploaded_pdf = st.file_uploader("1. Chọn file PDF bài giảng (Bắt buộc)", type=["pdf"])
 with col_up2:
     uploaded_refs = st.file_uploader(
-        "2. Tải lên tài liệu liên quan (Tùy chọn - hỗ trợ nhiều file PDF, Word, TXT)",
+        "2. Tải lên tài liệu liên quan (Hỗ trợ nhiều file PDF, Word, TXT)",
         type=["pdf", "docx", "txt"],
         accept_multiple_files=True,
     )
+
+# Hiển thị ngay trạng thái đọc tài liệu tham khảo để người dùng kiểm tra
+ref_combined_cache = ""
+if uploaded_refs:
+    ref_combined_cache, ref_stats = extract_reference_details(uploaded_refs)
+    readable_files = [s for s in ref_stats if s["chars"] > 0]
+    empty_files = [s for s in ref_stats if s["chars"] == 0]
+    if readable_files:
+        summary_str = ", ".join([f"{s['name']} ({s['chars']:,} ký tự)" for s in readable_files])
+        st.info(f"📚 **Đã đọc thành công tài liệu tham khảo:** {summary_str}")
+    if empty_files:
+        bad_names = ", ".join([s["name"] for s in empty_files])
+        st.warning(f"⚠️ Không trích xuất được chữ từ tệp: **{bad_names}** (có thể là PDF dạng ảnh scan chưa OCR nên AI không đọc được nội dung bên trong).")
 
 if uploaded_pdf is not None:
     pdf_bytes = uploaded_pdf.read()
@@ -836,27 +867,23 @@ if uploaded_pdf is not None:
     if "slide_audios" not in st.session_state:
         st.session_state.slide_audios = {}
 
-    # --- THANH CÔNG CỤ TẠO LỜI THUYẾT MINH (AI HOẶC FILE CÓ SẴN) ---
     with st.container(border=True):
         st.markdown("**✨ Tạo & Quản lý lời thuyết minh cho các slide**")
         ai_col1, ai_col2, ai_col3 = st.columns([2, 1.2, 0.8])
 
         with ai_col1:
-            if st.button("🤖 AI tự động viết lời thuyết minh (từ Slide + Tài liệu liên quan)", type="primary"):
+            if st.button("🤖 AI tự động viết lời thuyết minh (Đối chiếu Slide + Tài liệu liên quan)", type="primary"):
                 if not user_api_key.strip():
-                    st.error("⚠️ Vui lòng nhập **Gemini API Key** của bạn ở thanh cấu hình bên trái trước khi chạy AI.")
+                    st.error("⚠️ Vui lòng nhập **Gemini API Key** của bạn ở thanh cấu hình bên trái.")
                 else:
                     ai_progress = st.progress(0)
                     ai_status = st.empty()
                     try:
-                        ref_combined = extract_reference_texts(uploaded_refs)
-                        if uploaded_refs:
-                            ai_status.text(f"Đã đọc {len(uploaded_refs)} tài liệu tham khảo. Đang kết nối Gemini AI...")
                         generated_notes, used_models = generate_ai_narrations(
                             api_key=user_api_key,
                             model_name=gemini_model,
                             slide_texts=pages_text,
-                            ref_text=ref_combined,
+                            ref_text=ref_combined_cache,
                             style_instruction=narration_style,
                             add_intro_outro=add_intro_outro,
                             progress_callback=lambda p, msg: (ai_progress.progress(p), ai_status.text(msg)),
@@ -864,7 +891,8 @@ if uploaded_pdf is not None:
                         for i, txt in enumerate(generated_notes):
                             st.session_state[f"note_{i}"] = txt
                         models_str = ", ".join(sorted(used_models))
-                        ai_status.success(f"✅ AI ({models_str}) đã viết xong lời thuyết minh cho {len(pages_img)} trang!")
+                        ref_note = f" (đã kết hợp {len(ref_combined_cache):,} ký tự tài liệu tham khảo)" if ref_combined_cache else ""
+                        ai_status.success(f"✅ AI ({models_str}) đã soạn xong lời thuyết minh cho {len(pages_img)} trang{ref_note}!")
                     except Exception as e:
                         st.error(f"❌ Lỗi khi gọi Gemini AI: {e}")
 
@@ -895,11 +923,10 @@ if uploaded_pdf is not None:
                     mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                 )
 
-    # --- TAB QUẢN LÝ NỘI DUNG & TRẮC NGHIỆM ---
     tab1, tab2 = st.tabs([f"🖼️ Slide, Lời thoại & Âm thanh ({len(pages_img)} trang)", "📝 Câu hỏi trắc nghiệm cuối bài"])
 
     with tab1:
-        batch_a1, batch_a2 = st.columns([1.5, 2.5])
+        batch_a1, _ = st.columns([1.8, 2.2])
         with batch_a1:
             if st.button("🔊 Tạo sẵn âm thanh AI cho tất cả các trang có lời thoại"):
                 a_prog = st.progress(0)
@@ -919,7 +946,7 @@ if uploaded_pdf is not None:
                         created_c += 1
                         time.sleep(0.2)
                     a_prog.progress((i + 1) / total_p)
-                a_stat.success(f"✅ Đã tạo xong {created_c} file âm thanh! Bạn có thể nghe, tải về hoặc thay thế từng file bên dưới.")
+                a_stat.success(f"✅ Đã tạo xong {created_c} file âm thanh!")
 
         for idx, img_bytes in enumerate(pages_img):
             if f"note_{idx}" not in st.session_state:
@@ -974,7 +1001,7 @@ if uploaded_pdf is not None:
                         st.caption(f"🎵 File thoại hiện tại: **{saved_aud['source']}** *(sẽ dùng trực tiếp khi xuất SCORM)*")
                         st.audio(saved_aud["bytes"], format=f"audio/{saved_aud.get('ext', 'mp3')}")
 
-                    with st.expander(f"🎧 Chỉnh sửa / Thay thế file thoại riêng cho trang {idx + 1} (Tải file ghi âm hoặc chỉnh tốc độ)"):
+                    with st.expander(f"🎧 Chỉnh sửa / Thay thế file thoại riêng cho trang {idx + 1}"):
                         up_aud = st.file_uploader(
                             f"Tải lên file âm thanh đã thu âm/chỉnh sửa cho trang {idx + 1} (.mp3, .wav, .m4a, .ogg)",
                             type=["mp3", "wav", "m4a", "ogg"],
@@ -1039,12 +1066,11 @@ if uploaded_pdf is not None:
                 else:
                     with st.spinner("Gemini AI đang biên soạn câu hỏi trắc nghiệm..."):
                         try:
-                            ref_combined = extract_reference_texts(uploaded_refs)
                             ai_qs, used_m = generate_ai_quizzes(
                                 api_key=user_api_key,
                                 model_name=gemini_model,
                                 slide_texts=pages_text,
-                                ref_text=ref_combined,
+                                ref_text=ref_combined_cache,
                                 num_questions=int(num_ai_q),
                             )
                             st.session_state.quizzes.extend(ai_qs)
@@ -1088,7 +1114,6 @@ if uploaded_pdf is not None:
                     key=f"q_ans_{q_idx}",
                 )
 
-    # --- BƯỚC 3: ĐÓNG GÓI SCORM 2004 ---
     st.divider()
     if st.button("🚀 Đóng gói & Xuất file SCORM 2004 (.zip)", type="primary"):
         valid_quizzes = [q for q in st.session_state.quizzes if q["question"].strip()]
@@ -1162,7 +1187,6 @@ if uploaded_pdf is not None:
                 mime="application/zip",
             )
 
-# --- CHÂN TRANG BẢN QUYỀN ---
 st.markdown(
     """
     <div class="footer-copyright">
