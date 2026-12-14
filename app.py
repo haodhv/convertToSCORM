@@ -1159,7 +1159,6 @@ with st.expander("📖 Hướng dẫn nhanh (4 bước)", expanded=False):
     )
 
 with st.sidebar:
-    st.markdown('<h3 class="sidebar-title">⚙️ Cấu hình bài giảng</h3>', unsafe_allow_html=True)
     lesson_title = st.text_input("Tên bài giảng", value="Bài giảng điện tử SCORM 2004")
 
     st.divider()
