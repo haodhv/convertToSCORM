@@ -1259,63 +1259,6 @@ if uploaded_pdf is not None:
                         st.caption(f"🎵 File thoại hiện tại: **{saved_aud['source']}** *(sẽ dùng trực tiếp khi xuất SCORM)*")
                         st.audio(saved_aud["bytes"], format=f"audio/{saved_aud.get('ext', 'mp3')}")
 
-                    with st.expander(f"🎧 Chỉnh sửa / Thay thế file thoại riêng cho trang {idx + 1}"):
-                        up_aud = st.file_uploader(
-                            f"Tải lên file âm thanh đã thu âm/chỉnh sửa cho trang {idx + 1} (.mp3, .wav, .m4a, .ogg)",
-                            type=["mp3", "wav", "m4a", "ogg"],
-                            key=f"up_aud_{idx}",
-                        )
-                        if up_aud is not None:
-                            aud_file_id = f"{up_aud.name}_{up_aud.size}"
-                            if st.session_state.get(f"aud_uploaded_id_{idx}") != aud_file_id:
-                                ext = up_aud.name.rsplit(".", 1)[-1].lower()
-                                st.session_state.slide_audios[idx] = {
-                                    "bytes": up_aud.read(),
-                                    "ext": ext,
-                                    "source": f"File tải lên ({up_aud.name})",
-                                    "is_upload": True,
-                                }
-                                st.session_state[f"aud_uploaded_id_{idx}"] = aud_file_id
-                                st.rerun()
-
-                        ov_col1, ov_col2, ov_col3 = st.columns([1.5, 1.2, 1])
-                        with ov_col1:
-                            ov_engine = st.selectbox(
-                                "Nguồn đọc riêng",
-                                options=[("Google TTS", "gtts"), ("Edge-TTS (Nữ Hoài My)", "edge_f"), ("Edge-TTS (Nam Minh)", "edge_m")],
-                                format_func=lambda x: x[0],
-                                key=f"ov_eng_{idx}",
-                            )[1]
-                        with ov_col2:
-                            ov_rate = st.selectbox(
-                                "Tốc độ riêng",
-                                options=["-20%", "-10%", "+0%", "+10%", "+20%"],
-                                index=2,
-                                key=f"ov_rate_{idx}",
-                            )
-                        with ov_col3:
-                            st.write("")
-                            st.write("")
-                            if st.button("Áp dụng & Tạo lại", key=f"btn_ov_{idx}"):
-                                txt = st.session_state[f"note_{idx}"].strip()
-                                if txt:
-                                    try:
-                                        eng_code = "gtts" if ov_engine == "gtts" else "edge_auto"
-                                        v_code = "vi-VN-NamMinhNeural" if ov_engine == "edge_m" else "vi-VN-HoaiMyNeural"
-                                        aud_bytes, used_eng = generate_audio_bytes(txt, v_code, ov_rate, engine=eng_code)
-                                        if aud_bytes:
-                                            st.session_state.slide_audios[idx] = {
-                                                "bytes": aud_bytes,
-                                                "ext": "mp3",
-                                                "source": f"Tùy chỉnh ({used_eng}, {ov_rate})",
-                                                "is_custom": True,
-                                            }
-                                        st.rerun()
-                                    except Exception as e:
-                                        st.error(f"❌ Lỗi tạo âm thanh tùy chỉnh trang {idx + 1}: {e}")
-                                else:
-                                    st.warning("Vui lòng nhập lời thoại trước.")
-
     with tab2:
         if "quizzes" not in st.session_state:
             st.session_state.quizzes = []
