@@ -1,4 +1,5 @@
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import io
 import json
 import os
@@ -128,6 +129,14 @@ def select_relevant_ref_for_batch(ref_text: str, slides_payload: list[dict], max
     return "\n".join(p for _, p in selected)
 
 
+def _clean_json_text(raw_text: str) -> str:
+    cleaned = raw_text.strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
+        cleaned = re.sub(r"\s*```$", "", cleaned)
+    return cleaned.strip()
+
+
 def call_gemini_with_fallback(
     client: genai.Client,
     primary_model: str,
@@ -135,11 +144,15 @@ def call_gemini_with_fallback(
     temperature: float = 0.45,
     status_callback=None,
 ) -> tuple[str, str]:
-    models_chain = [primary_model]
-    if primary_model == "gemini-2.5-flash":
-        models_chain.append("gemini-2.5-flash-lite")
-    elif primary_model == "gemini-2.5-flash-lite":
-        models_chain.append("gemini-2.5-flash")
+    fallback_candidates = [
+        "gemini-2.5-flash",
+        "gemini-2.5-flash-lite",
+        "gemini-2.0-flash",
+    ]
+    models_chain = [primary_model.strip()] if primary_model and primary_model.strip() else []
+    for candidate in fallback_candidates:
+        if candidate not in models_chain:
+            models_chain.append(candidate)
 
     last_error = None
     for m_idx, model_name in enumerate(models_chain):
@@ -154,7 +167,7 @@ def call_gemini_with_fallback(
                     ),
                 )
                 if response and response.text:
-                    return response.text, model_name
+                    return _clean_json_text(response.text), model_name
             except Exception as e:
                 last_error = e
                 err_str = str(e).lower()
@@ -168,8 +181,8 @@ def call_gemini_with_fallback(
                 else:
                     break
 
-        if m_idx == 0 and len(models_chain) > 1 and status_callback:
-            status_callback(f"🔄 Đang chuyển sang mô hình dự phòng {models_chain[1]}...")
+        if m_idx < len(models_chain) - 1 and status_callback:
+            status_callback(f"🔄 {model_name} không khả dụng hoặc hết lượt, đang chuyển sang {models_chain[m_idx + 1]}...")
 
     raise RuntimeError(f"Không thể nhận phản hồi từ Gemini AI: {last_error}")
 
@@ -370,6 +383,15 @@ def export_notes_to_docx(title: str, notes: list[str]) -> bytes:
     return buf.getvalue()
 
 
+def _run_async(coro):
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(coro)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        return executor.submit(asyncio.run, coro).result()
+
+
 async def _edge_tts_attempt(text: str, voice: str, rate: str, output_path: str):
     communicate = edge_tts.Communicate(
         text,
@@ -379,6 +401,22 @@ async def _edge_tts_attempt(text: str, voice: str, rate: str, output_path: str):
         retry_delay=1.5,
     )
     await communicate.save(output_path)
+
+
+def _save_gtts_with_retry(text: str, slow: bool, output_path: str, retries: int = 2):
+    last_err = None
+    for attempt in range(retries + 1):
+        try:
+            tts = gTTS(text=text, lang="vi", slow=slow)
+            tts.save(output_path)
+            if os.path.exists(output_path) and os.path.getsize(output_path) > 0:
+                return
+            last_err = RuntimeError("File âm thanh Google TTS tạo ra bị rỗng.")
+        except Exception as e:
+            last_err = e
+        if attempt < retries:
+            time.sleep(1.5 * (attempt + 1))
+    raise RuntimeError(f"Google TTS thất bại: {last_err}")
 
 
 def generate_audio_bytes(
@@ -395,9 +433,9 @@ def generate_audio_bytes(
         tmp_path = tmp.name
 
     try:
+        slow_flag = rate in ["-20%", "-10%"]
         if engine == "gtts":
-            tts = gTTS(text=clean_text, lang="vi", slow=(rate in ["-20%", "-10%"]))
-            tts.save(tmp_path)
+            _save_gtts_with_retry(clean_text, slow_flag, tmp_path)
             with open(tmp_path, "rb") as f:
                 return f.read(), "gTTS"
 
@@ -410,7 +448,7 @@ def generate_audio_bytes(
         for v in voices_to_try:
             for attempt in range(2):
                 try:
-                    asyncio.run(_edge_tts_attempt(clean_text, v, rate, tmp_path))
+                    _run_async(_edge_tts_attempt(clean_text, v, rate, tmp_path))
                     if os.path.exists(tmp_path) and os.path.getsize(tmp_path) > 0:
                         with open(tmp_path, "rb") as f:
                             return f.read(), f"edge-tts ({v})"
@@ -419,10 +457,14 @@ def generate_audio_bytes(
                     time.sleep(1.0 * (attempt + 1))
 
         if engine == "edge_auto":
-            tts = gTTS(text=clean_text, lang="vi", slow=(rate in ["-20%", "-10%"]))
-            tts.save(tmp_path)
-            with open(tmp_path, "rb") as f:
-                return f.read(), "gTTS (dự phòng)"
+            try:
+                _save_gtts_with_retry(clean_text, slow_flag, tmp_path)
+                with open(tmp_path, "rb") as f:
+                    return f.read(), "gTTS (dự phòng)"
+            except Exception as gtts_err:
+                raise RuntimeError(
+                    f"Không thể tạo âm thanh (Edge-TTS: {last_err}; {gtts_err})"
+                )
 
         raise RuntimeError(f"Không thể tạo âm thanh từ Edge-TTS: {last_err}")
     finally:
@@ -763,14 +805,24 @@ with st.sidebar:
     )
     st.caption("Lấy Key miễn phí: vào [Google AI Studio](https://aistudio.google.com/apikey) → Create API key → chọn `+ Create project`.")
 
-    gemini_model = st.selectbox(
+    gemini_model_choice = st.selectbox(
         "Mô hình Gemini ưu tiên",
         options=[
-            ("Gemini 2.5 Flash (Tự chuyển Flash-Lite khi hết lượt)", "gemini-2.5-flash"),
+            ("Gemini 2.5 Flash (Cân bằng, tự dự phòng khi lỗi/hết lượt)", "gemini-2.5-flash"),
             ("Gemini 2.5 Flash-Lite (Siêu nhanh, hạn mức lớn)", "gemini-2.5-flash-lite"),
+            ("Gemini 2.0 Flash (Dự phòng ổn định)", "gemini-2.0-flash"),
+            ("Tùy chỉnh (nhập tên mô hình Gemini khác)", "custom"),
         ],
         format_func=lambda x: x[0],
     )[1]
+    if gemini_model_choice == "custom":
+        gemini_model = st.text_input(
+            "Tên mô hình Gemini tùy chỉnh",
+            value="gemini-2.5-flash",
+            placeholder="Ví dụ: gemini-2.5-flash, gemini-2.0-flash...",
+        ).strip() or "gemini-2.5-flash"
+    else:
+        gemini_model = gemini_model_choice
 
     narration_style = st.selectbox(
         "Phong cách lời thuyết minh",
@@ -933,20 +985,29 @@ if uploaded_pdf is not None:
                 a_stat = st.empty()
                 total_p = len(pages_img)
                 created_c = 0
+                failed_slides = []
                 for i in range(total_p):
                     txt = st.session_state.get(f"note_{i}", "").strip()
                     if txt:
                         a_stat.text(f"Đang tạo giọng đọc trang {i + 1}/{total_p}...")
-                        aud_bytes, used_eng = generate_audio_bytes(txt, voice_option, speech_rate, engine=tts_engine)
-                        st.session_state.slide_audios[i] = {
-                            "bytes": aud_bytes,
-                            "ext": "mp3",
-                            "source": f"AI ({used_eng})",
-                        }
-                        created_c += 1
+                        try:
+                            aud_bytes, used_eng = generate_audio_bytes(txt, voice_option, speech_rate, engine=tts_engine)
+                            if aud_bytes:
+                                st.session_state.slide_audios[i] = {
+                                    "bytes": aud_bytes,
+                                    "ext": "mp3",
+                                    "source": f"AI ({used_eng})",
+                                }
+                                created_c += 1
+                        except Exception as e:
+                            failed_slides.append(f"Trang {i + 1}: {e}")
                         time.sleep(0.2)
                     a_prog.progress((i + 1) / total_p)
-                a_stat.success(f"✅ Đã tạo xong {created_c} file âm thanh!")
+                if failed_slides:
+                    a_stat.warning(f"⚠️ Đã tạo {created_c} file âm thanh, nhưng có {len(failed_slides)} trang bị lỗi.")
+                    st.error("Chi tiết lỗi tạo âm thanh:\n- " + "\n- ".join(failed_slides))
+                else:
+                    a_stat.success(f"✅ Đã tạo xong {created_c} file âm thanh!")
 
         for idx, img_bytes in enumerate(pages_img):
             if f"note_{idx}" not in st.session_state:
@@ -967,16 +1028,20 @@ if uploaded_pdf is not None:
                         if st.button(f"🎙️ Tạo / Cập nhật audio trang {idx + 1}", key=f"btn_gen_aud_{idx}"):
                             txt = st.session_state[f"note_{idx}"].strip()
                             if txt:
-                                with st.spinner("Đang tạo file âm thanh..."):
-                                    aud_bytes, used_engine = generate_audio_bytes(
-                                        txt, voice_option, speech_rate, engine=tts_engine
-                                    )
-                                    st.session_state.slide_audios[idx] = {
-                                        "bytes": aud_bytes,
-                                        "ext": "mp3",
-                                        "source": f"AI ({used_engine})",
-                                    }
-                                st.rerun()
+                                try:
+                                    with st.spinner("Đang tạo file âm thanh..."):
+                                        aud_bytes, used_engine = generate_audio_bytes(
+                                            txt, voice_option, speech_rate, engine=tts_engine
+                                        )
+                                        if aud_bytes:
+                                            st.session_state.slide_audios[idx] = {
+                                                "bytes": aud_bytes,
+                                                "ext": "mp3",
+                                                "source": f"AI ({used_engine})",
+                                            }
+                                    st.rerun()
+                                except Exception as e:
+                                    st.error(f"❌ Lỗi tạo âm thanh trang {idx + 1}: {e}")
                             else:
                                 st.warning("Vui lòng nhập lời thoại trước.")
 
@@ -1040,15 +1105,21 @@ if uploaded_pdf is not None:
                             if st.button("Áp dụng & Tạo lại", key=f"btn_ov_{idx}"):
                                 txt = st.session_state[f"note_{idx}"].strip()
                                 if txt:
-                                    eng_code = "gtts" if ov_engine == "gtts" else "edge_auto"
-                                    v_code = "vi-VN-NamMinhNeural" if ov_engine == "edge_m" else "vi-VN-HoaiMyNeural"
-                                    aud_bytes, used_eng = generate_audio_bytes(txt, v_code, ov_rate, engine=eng_code)
-                                    st.session_state.slide_audios[idx] = {
-                                        "bytes": aud_bytes,
-                                        "ext": "mp3",
-                                        "source": f"Tùy chỉnh ({used_eng}, {ov_rate})",
-                                    }
-                                    st.rerun()
+                                    try:
+                                        eng_code = "gtts" if ov_engine == "gtts" else "edge_auto"
+                                        v_code = "vi-VN-NamMinhNeural" if ov_engine == "edge_m" else "vi-VN-HoaiMyNeural"
+                                        aud_bytes, used_eng = generate_audio_bytes(txt, v_code, ov_rate, engine=eng_code)
+                                        if aud_bytes:
+                                            st.session_state.slide_audios[idx] = {
+                                                "bytes": aud_bytes,
+                                                "ext": "mp3",
+                                                "source": f"Tùy chỉnh ({used_eng}, {ov_rate})",
+                                            }
+                                        st.rerun()
+                                    except Exception as e:
+                                        st.error(f"❌ Lỗi tạo âm thanh tùy chỉnh trang {idx + 1}: {e}")
+                                else:
+                                    st.warning("Vui lòng nhập lời thoại trước.")
 
     with tab2:
         if "quizzes" not in st.session_state:
@@ -1126,6 +1197,7 @@ if uploaded_pdf is not None:
 
             slides_meta = []
             asset_files = []
+            export_audio_errors = []
             total = len(pages_img)
 
             for idx, img_bytes in enumerate(pages_img):
@@ -1146,16 +1218,20 @@ if uploaded_pdf is not None:
                         f.write(saved_aud["bytes"])
                     asset_files.append(audio_rel)
                 elif note_txt:
-                    audio_rel = f"assets/audio_{idx + 1}.mp3"
-                    aud_bytes, _ = generate_audio_bytes(
-                        note_txt,
-                        voice_option,
-                        speech_rate,
-                        engine=tts_engine,
-                    )
-                    with open(os.path.join(tmp_dir, audio_rel), "wb") as f:
-                        f.write(aud_bytes)
-                    asset_files.append(audio_rel)
+                    try:
+                        aud_bytes, _ = generate_audio_bytes(
+                            note_txt,
+                            voice_option,
+                            speech_rate,
+                            engine=tts_engine,
+                        )
+                        if aud_bytes:
+                            audio_rel = f"assets/audio_{idx + 1}.mp3"
+                            with open(os.path.join(tmp_dir, audio_rel), "wb") as f:
+                                f.write(aud_bytes)
+                            asset_files.append(audio_rel)
+                    except Exception as e:
+                        export_audio_errors.append(f"Trang {idx + 1}: {e}")
                     time.sleep(0.25)
 
                 slides_meta.append({"image": img_rel, "audio": audio_rel, "note": note_txt})
@@ -1179,7 +1255,11 @@ if uploaded_pdf is not None:
                     zf.write(os.path.join(tmp_dir, rel), arcname=rel)
 
             zip_buf.seek(0)
-            status_text.success("✅ Hoàn tất! Bạn có thể tải gói SCORM 2004 bên dưới.")
+            if export_audio_errors:
+                status_text.warning("⚠️ Đã đóng gói SCORM 2004 nhưng một số trang không tạo được âm thanh.")
+                st.error("Các trang bị lỗi âm thanh khi đóng gói:\n- " + "\n- ".join(export_audio_errors))
+            else:
+                status_text.success("✅ Hoàn tất! Bạn có thể tải gói SCORM 2004 bên dưới.")
             st.download_button(
                 label="⬇️ Tải xuống SCORM_2004_Lesson.zip",
                 data=zip_buf,
