@@ -22,13 +22,38 @@ st.markdown(
     """
     <style>
       .block-container {
-        padding-top: 1.25rem !important;
+        padding-top: 0.45rem !important;
         padding-bottom: 1.5rem !important;
         max-width: 1280px;
       }
       header[data-testid="stHeader"] {
-        height: 2.2rem !important;
+        height: 1.5rem !important;
         background: transparent !important;
+      }
+      [data-testid="stAppDeployButton"] {
+        display: none !important;
+      }
+      [data-testid="stFileUploaderDropzoneInstructions"] > div > span {
+        font-size: 0 !important;
+      }
+      [data-testid="stFileUploaderDropzoneInstructions"] > div > span::after {
+        content: "Kéo và thả tệp vào đây";
+        font-size: 0.92rem !important;
+        font-weight: 500;
+      }
+      [data-testid="stFileUploaderDropzoneInstructions"] > div > small {
+        font-size: 0 !important;
+      }
+      [data-testid="stFileUploaderDropzoneInstructions"] > div > small::after {
+        content: "Giới hạn tối đa 200MB mỗi tệp";
+        font-size: 0.8rem !important;
+      }
+      [data-testid="stFileUploaderDropzone"] button[data-testid="stBaseButton-secondary"] {
+        font-size: 0 !important;
+      }
+      [data-testid="stFileUploaderDropzone"] button[data-testid="stBaseButton-secondary"]::after {
+        content: "Chọn tệp";
+        font-size: 0.875rem !important;
       }
       section[data-testid="stSidebar"] > div:first-child {
         padding-top: 0.5rem !important;
@@ -37,22 +62,34 @@ st.markdown(
         display: flex !important;
         align-items: center !important;
         justify-content: space-between !important;
-        padding: 0.45rem 0.75rem 0.25rem 1rem !important;
+        padding: 0.4rem 0.75rem 0.1rem 1rem !important;
         height: auto !important;
-        min-height: 2.2rem !important;
-        margin-bottom: 0.25rem !important;
+        min-height: 2.1rem !important;
+        margin-bottom: 0 !important;
       }
       div[data-testid="stSidebarHeader"]::before {
         content: "Trần Xuân Hào";
-        font-size: 0.98rem;
+        font-size: 1.18rem;
         font-weight: 700;
         letter-spacing: 0.01em;
+        line-height: 1.25;
         white-space: nowrap;
         margin-right: auto;
       }
       div[data-testid="stSidebarUserContent"] {
-        padding-top: 0.25rem !important;
+        padding-top: 0.1rem !important;
         margin-top: 0 !important;
+      }
+      div[data-testid="stSidebarUserContent"]::before {
+        content: "Khoa Tin học - Trường Sư Phạm";
+        display: block;
+        font-size: 0.84rem;
+        font-weight: 500;
+        opacity: 0.8;
+        line-height: 1.3;
+        margin: 0 0 0.75rem 0;
+        padding-bottom: 0.55rem;
+        border-bottom: 1px solid rgba(128, 128, 128, 0.2);
       }
       div[data-testid="stMarkdownContainer"] p,
       div[data-testid="stMarkdownContainer"] li {
@@ -74,15 +111,16 @@ st.markdown(
         gap: 0.75rem !important;
       }
       .app-hero {
-        padding: 1rem 1.3rem;
+        padding: 0.8rem 1.15rem;
         border-radius: 12px;
         background: linear-gradient(135deg, rgba(37, 99, 235, 0.12), rgba(14, 165, 233, 0.08));
         border: 1px solid rgba(59, 130, 246, 0.25);
-        margin-bottom: 0.5rem;
+        margin-top: 0;
+        margin-bottom: 0.4rem;
       }
       .app-hero-title {
         margin: 0;
-        font-size: 1.4rem;
+        font-size: 1.18rem;
         font-weight: 700;
         line-height: 1.3;
         letter-spacing: -0.01em;
@@ -647,15 +685,16 @@ def generate_audio_bytes(
         if engine == "gtts" and not is_male:
             _save_gtts_with_retry(clean_text, slow_flag, tmp_path)
             with open(tmp_path, "rb") as f:
-                return f.read(), "gTTS (Nữ)"
+                return f.read(), "Giọng Google (Nữ)"
 
+        voice_label = "Giọng Microsoft (Nam Minh - Nam)" if is_male else "Giọng Microsoft (Hoài My - Nữ)"
         last_err = None
         for attempt in range(3):
             try:
                 _run_async(_edge_tts_attempt(clean_text, voice, rate, tmp_path))
                 if os.path.exists(tmp_path) and os.path.getsize(tmp_path) > 0:
                     with open(tmp_path, "rb") as f:
-                        return f.read(), f"edge-tts ({voice})"
+                        return f.read(), voice_label
             except Exception as e:
                 last_err = e
                 time.sleep(1.0 * (attempt + 1))
@@ -664,15 +703,15 @@ def generate_audio_bytes(
             try:
                 _save_gtts_with_retry(clean_text, slow_flag, tmp_path)
                 with open(tmp_path, "rb") as f:
-                    return f.read(), "gTTS (Nữ - dự phòng)"
+                    return f.read(), "Giọng Google (Nữ - dự phòng)"
             except Exception as gtts_err:
                 raise RuntimeError(
-                    f"Không thể tạo âm thanh (Edge-TTS: {last_err}; {gtts_err})"
+                    f"Không thể tạo âm thanh (Giọng Microsoft: {last_err}; {gtts_err})"
                 )
 
         if is_male:
-            raise RuntimeError(f"Không thể tạo giọng Nam ({voice}) từ Edge-TTS: {last_err}")
-        raise RuntimeError(f"Không thể tạo âm thanh từ Edge-TTS: {last_err}")
+            raise RuntimeError(f"Không thể tạo giọng Nam ({voice_label}): {last_err}")
+        raise RuntimeError(f"Không thể tạo âm thanh ({voice_label}): {last_err}")
     finally:
         if os.path.exists(tmp_path):
             try:
@@ -784,7 +823,7 @@ def build_player_html(
   </header>
 
   <main>
-    <img id="slideImg" src="" alt="Slide" />
+    <img id="slideImg" src="" alt="Trang trình chiếu" />
     <div class="caption-box" id="captionBox"></div>
 
     <div class="quiz-container" id="quizContainer">
@@ -804,7 +843,7 @@ def build_player_html(
     </div>
     <div class="footer-right">
       <audio id="audioPlayer" controls></audio>
-      <span class="brand-note">SCORM 2004 E-Learning</span>
+      <span class="brand-note">Bài giảng điện tử SCORM 2004</span>
     </div>
   </footer>
 
@@ -1073,7 +1112,7 @@ def build_player_html(
 st.markdown(
     """
     <div class="app-hero">
-      <h2 class="app-hero-title">🎓 Tạo gói SCORM 2004 AI Pro</h2>
+      <div class="app-hero-title">🎓 Tạo gói SCORM 2004 AI Pro</div>
       <p class="app-hero-sub">Chuyển đổi bài giảng PDF thành khóa học SCORM 2004 chuẩn LMS với lời thuyết minh AI, giọng đọc tự nhiên và bài kiểm tra trắc nghiệm.</p>
     </div>
     """,
@@ -1083,10 +1122,10 @@ st.markdown(
 with st.expander("📖 Hướng dẫn nhanh (4 bước)", expanded=False):
     st.markdown(
         """
-        - **Bước 1 – Cấu hình bên trái:** Nhập tên bài giảng, điền **Gemini API Key** (nếu cần), chọn phong cách giảng và giọng đọc.
-        - **Bước 2 – Tải tài liệu:** Tải file bài giảng `.pdf` vào ô **1** và tài liệu tham khảo (`.pdf`, `.docx`, `.txt`) vào ô **2**.
-        - **Bước 3 – Biên tập lời thoại & Audio:** Bấm **🤖 AI tự động viết lời thuyết minh**, chỉnh sửa trực tiếp hoặc tạo/thay thế audio từng slide.
-        - **Bước 4 – Trắc nghiệm & Xuất SCORM:** Tạo câu hỏi ở thẻ trắc nghiệm (tùy chọn) và bấm **🚀 Đóng gói & Xuất file SCORM 2004 (.zip)**.
+        - **Bước 1 – Cấu hình bên trái:** Nhập tên bài giảng, điền **Khóa API Gemini** (nếu cần), chọn phong cách giảng và giọng đọc.
+        - **Bước 2 – Tải tài liệu:** Tải tệp bài giảng `.pdf` vào ô **1** và tài liệu tham khảo (`.pdf`, `.docx`, `.txt`) vào ô **2**.
+        - **Bước 3 – Biên tập lời thoại & Âm thanh:** Bấm **🤖 AI tự động viết lời thuyết minh**, chỉnh sửa trực tiếp hoặc tạo âm thanh cho từng trang.
+        - **Bước 4 – Trắc nghiệm & Xuất SCORM:** Tạo câu hỏi ở thẻ trắc nghiệm (tùy chọn) và bấm **🚀 Đóng gói & Xuất tệp SCORM 2004 (.zip)**.
         """
     )
 
@@ -1098,13 +1137,13 @@ with st.sidebar:
     st.markdown('<p class="sidebar-section-title">🤖 Trí tuệ nhân tạo</p>', unsafe_allow_html=True)
     system_pool = get_system_api_keys()
     user_api_key = st.text_input(
-        "Gemini API Key cá nhân" + (" (Tùy chọn)" if system_pool else ""),
+        "Khóa API Gemini cá nhân" + (" (Tùy chọn)" if system_pool else ""),
         type="password",
         placeholder="AIzaSy...",
-        help="Nhập Key cá nhân nếu bạn muốn dùng hạn mức riêng.",
+        help="Nhập khóa cá nhân nếu bạn muốn dùng hạn mức riêng.",
     )
     if not system_pool:
-        st.caption("Lấy Key miễn phí tại [Google AI Studio](https://aistudio.google.com/apikey).")
+        st.caption("Lấy khóa miễn phí tại [Google AI Studio](https://aistudio.google.com/apikey).")
 
     narration_style = st.selectbox(
         "Phong cách lời thuyết minh",
@@ -1121,9 +1160,9 @@ with st.sidebar:
     tts_engine = st.selectbox(
         "Bộ tạo giọng đọc AI",
         options=[
-            ("Google TTS tiếng Việt (Liền mạch, ổn định nhất)", "gtts"),
-            ("Tự động (Ưu tiên Edge-TTS, lỗi tự chuyển Google TTS)", "edge_auto"),
-            ("Chỉ dùng Microsoft Edge-TTS", "edge_only"),
+            ("Giọng đọc Google tiếng Việt (Liền mạch, ổn định nhất)", "gtts"),
+            ("Tự động (Ưu tiên giọng Microsoft, lỗi chuyển Google)", "edge_auto"),
+            ("Chỉ dùng giọng đọc Microsoft", "edge_only"),
         ],
         format_func=lambda x: x[0],
     )[1]
@@ -1131,14 +1170,14 @@ with st.sidebar:
     voice_option = st.selectbox(
         "Giọng đọc (Nam / Nữ)",
         options=[
-            ("Nữ (Hoài My / Google TTS)", "vi-VN-HoaiMyNeural"),
-            ("Nam (Nam Minh - Edge-TTS)", "vi-VN-NamMinhNeural"),
+            ("Nữ (Hoài My / Google)", "vi-VN-HoaiMyNeural"),
+            ("Nam (Nam Minh)", "vi-VN-NamMinhNeural"),
         ],
         format_func=lambda x: x[0],
     )[1]
 
     if tts_engine == "gtts" and voice_option == "vi-VN-NamMinhNeural":
-        st.caption("Google TTS chỉ có giọng Nữ, hệ thống sẽ tự dùng giọng Nam Minh (Edge-TTS) để xuất đúng giọng Nam.")
+        st.caption("Giọng đọc Google chỉ có giọng Nữ, hệ thống sẽ tự dùng giọng Nam Minh để xuất đúng giọng Nam.")
 
     speech_rate = st.select_slider(
         "Tốc độ đọc",
@@ -1159,17 +1198,17 @@ with st.sidebar:
             }
     img_dpi = st.selectbox("Độ nét ảnh slide (DPI)", options=[120, 150, 200], index=1)
     pass_percent = st.slider("Điểm đạt trắc nghiệm (%)", min_value=50, max_value=100, value=80, step=5)
-    require_audio_finish = st.checkbox("Khóa nút Trang sau cho đến khi nghe hết audio", value=False)
+    require_audio_finish = st.checkbox("Khóa nút Trang sau cho đến khi nghe hết âm thanh", value=False)
 
     st.divider()
     st.caption("© 2026 Công cụ Tạo bài giảng SCORM 2004 AI Pro. Phát triển hỗ trợ giảng dạy số.")
 
 col_up1, col_up2 = st.columns(2)
 with col_up1:
-    uploaded_pdf = st.file_uploader("1. Chọn file PDF bài giảng (Bắt buộc)", type=["pdf"])
+    uploaded_pdf = st.file_uploader("1. Chọn tệp PDF bài giảng (Bắt buộc)", type=["pdf"])
 with col_up2:
     uploaded_refs = st.file_uploader(
-        "2. Tải lên tài liệu liên quan (Hỗ trợ nhiều file PDF, Word, TXT)",
+        "2. Tải lên tài liệu liên quan (Hỗ trợ nhiều tệp PDF, Word, TXT)",
         type=["pdf", "docx", "txt"],
         accept_multiple_files=True,
     )
@@ -1185,7 +1224,7 @@ if uploaded_refs:
         st.info(f"📚 **Đã đọc thành công tài liệu tham khảo:** {summary_str}")
     if empty_files:
         bad_names = ", ".join([s["name"] for s in empty_files])
-        st.warning(f"⚠️ Không trích xuất được chữ từ tệp: **{bad_names}** (có thể là PDF dạng ảnh scan chưa OCR nên AI không đọc được nội dung bên trong).")
+        st.warning(f"⚠️ Không trích xuất được chữ từ tệp: **{bad_names}** (có thể là tệp PDF dạng ảnh quét chưa nhận dạng chữ nên AI không đọc được nội dung bên trong).")
 
 if uploaded_pdf is not None:
     pdf_bytes = uploaded_pdf.read()
@@ -1217,14 +1256,14 @@ if uploaded_pdf is not None:
         st.session_state.slide_audios = {}
 
     with st.container(border=True):
-        st.markdown("**✨ Tạo & Quản lý lời thuyết minh cho các slide**")
+        st.markdown("**✨ Tạo & Quản lý lời thuyết minh cho các trang chiếu**")
         ai_col1, ai_col2, ai_col3 = st.columns([2, 1.2, 0.8])
 
         with ai_col1:
-            if st.button("🤖 AI tự động viết lời thuyết minh (Đối chiếu Slide + Tài liệu liên quan)", type="primary"):
+            if st.button("🤖 AI tự động viết lời thuyết minh (Đối chiếu Trang chiếu + Tài liệu liên quan)", type="primary"):
                 active_keys = build_hybrid_api_keys(user_api_key)
                 if not active_keys:
-                    st.error("⚠️ Vui lòng nhập **Gemini API Key** của bạn ở thanh cấu hình bên trái (hoặc cấu hình `GEMINI_API_KEYS` trong Secrets).")
+                    st.error("⚠️ Vui lòng nhập **Khóa API Gemini** của bạn ở thanh cấu hình bên trái (hoặc cấu hình khóa hệ thống).")
                 else:
                     ai_progress = st.progress(0)
                     ai_status = st.empty()
@@ -1245,9 +1284,9 @@ if uploaded_pdf is not None:
                         st.error(f"❌ Lỗi khi gọi Gemini AI: {e}")
 
         with ai_col2:
-            with st.expander("📂 Nạp từ file Word/Text"):
+            with st.expander("📂 Nạp từ tệp Word / Văn bản"):
                 uploaded_script = st.file_uploader(
-                    "Chọn file kịch bản ('Slide 1: ...')",
+                    "Chọn tệp kịch bản ('Trang 1: ...' hoặc 'Slide 1: ...')",
                     type=["docx", "txt"],
                     key="manual_script_uploader",
                 )
@@ -1271,7 +1310,7 @@ if uploaded_pdf is not None:
                     mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                 )
 
-    tab1, tab2 = st.tabs([f"🖼️ Slide, Lời thoại & Âm thanh ({len(pages_img)} trang)", "📝 Câu hỏi trắc nghiệm cuối bài"])
+    tab1, tab2 = st.tabs([f"🖼️ Trang chiếu, Lời thoại & Âm thanh ({len(pages_img)} trang)", "📝 Câu hỏi trắc nghiệm cuối bài"])
 
     with tab1:
         batch_a1, _ = st.columns([1.8, 2.2])
@@ -1321,7 +1360,7 @@ if uploaded_pdf is not None:
 
                     b_col1, b_col2, b_col3 = st.columns([1.3, 1.1, 0.9])
                     with b_col1:
-                        if st.button(f"🎙️ Tạo / Cập nhật audio trang {idx + 1}", key=f"btn_gen_aud_{idx}"):
+                        if st.button(f"🎙️ Tạo / Cập nhật âm thanh trang {idx + 1}", key=f"btn_gen_aud_{idx}"):
                             txt = st.session_state[f"note_{idx}"].strip()
                             if txt:
                                 try:
@@ -1346,7 +1385,7 @@ if uploaded_pdf is not None:
                         if saved_aud:
                             ext = saved_aud.get("ext", "mp3")
                             st.download_button(
-                                label=f"⬇️ Tải audio trang {idx + 1}",
+                                label=f"⬇️ Tải âm thanh trang {idx + 1}",
                                 data=saved_aud["bytes"],
                                 file_name=f"slide_{idx + 1}_audio.{ext}",
                                 mime=f"audio/{ext}",
@@ -1354,12 +1393,12 @@ if uploaded_pdf is not None:
                             )
                     with b_col3:
                         if saved_aud:
-                            if st.button("🗑️ Xóa audio", key=f"del_aud_{idx}"):
+                            if st.button("🗑️ Xóa âm thanh", key=f"del_aud_{idx}"):
                                 del st.session_state.slide_audios[idx]
                                 st.rerun()
 
                     if saved_aud:
-                        st.caption(f"🎵 File thoại hiện tại: **{saved_aud['source']}** *(sẽ dùng trực tiếp khi xuất SCORM)*")
+                        st.caption(f"🎵 Tệp thoại hiện tại: **{saved_aud['source']}** *(sẽ dùng trực tiếp khi xuất gói SCORM)*")
                         st.audio(saved_aud["bytes"], format=f"audio/{saved_aud.get('ext', 'mp3')}")
 
     with tab2:
@@ -1375,7 +1414,7 @@ if uploaded_pdf is not None:
             if st.button("🤖 AI tự động tạo câu hỏi trắc nghiệm từ bài giảng"):
                 active_keys = build_hybrid_api_keys(user_api_key)
                 if not active_keys:
-                    st.error("⚠️ Vui lòng nhập **Gemini API Key** của bạn ở thanh cấu hình bên trái (hoặc cấu hình `GEMINI_API_KEYS` trong Secrets).")
+                    st.error("⚠️ Vui lòng nhập **Khóa API Gemini** của bạn ở thanh cấu hình bên trái (hoặc cấu hình khóa hệ thống).")
                 else:
                     with st.spinner("Gemini AI đang biên soạn câu hỏi trắc nghiệm..."):
                         try:
@@ -1427,7 +1466,7 @@ if uploaded_pdf is not None:
                 )
 
     st.divider()
-    if st.button("🚀 Đóng gói & Xuất file SCORM 2004 (.zip)", type="primary"):
+    if st.button("🚀 Đóng gói & Xuất tệp SCORM 2004 (.zip)", type="primary"):
         valid_quizzes = [q for q in st.session_state.quizzes if q["question"].strip()]
         progress_bar = st.progress(0)
         status_text = st.empty()
@@ -1472,8 +1511,8 @@ if uploaded_pdf is not None:
                             with open(os.path.join(tmp_dir, audio_rel), "wb") as f:
                                 f.write(aud_bytes)
                             asset_files.append(audio_rel)
-                            if voice_option == "vi-VN-NamMinhNeural" and "gTTS" in used_eng:
-                                export_fallback_warnings.append(f"Trang {idx + 1}: Edge-TTS lỗi nên đã chuyển sang {used_eng} (giọng nữ).")
+                            if voice_option == "vi-VN-NamMinhNeural" and "Google" in used_eng:
+                                export_fallback_warnings.append(f"Trang {idx + 1}: Không tạo được giọng Nam nên đã chuyển sang {used_eng}.")
                     except Exception as e:
                         export_audio_errors.append(f"Trang {idx + 1}: {e}")
                     time.sleep(0.25)
@@ -1503,12 +1542,12 @@ if uploaded_pdf is not None:
                 status_text.warning("⚠️ Đã đóng gói SCORM 2004 nhưng một số trang không tạo được âm thanh.")
                 st.error("Các trang bị lỗi âm thanh khi đóng gói:\n- " + "\n- ".join(export_audio_errors))
             elif export_fallback_warnings:
-                status_text.warning("⚠️ Đã đóng gói SCORM 2004, nhưng Edge-TTS gặp lỗi ở một số trang nên đã tự chuyển sang Google TTS (giọng nữ).")
+                status_text.warning("⚠️ Đã đóng gói SCORM 2004, nhưng một số trang đã tự chuyển sang giọng Google (nữ).")
                 st.warning("\n- ".join(export_fallback_warnings))
             else:
                 status_text.success("✅ Hoàn tất! Bạn có thể tải gói SCORM 2004 bên dưới.")
             st.download_button(
-                label="⬇️ Tải xuống SCORM_2004_Lesson.zip",
+                label="⬇️ Tải xuống gói SCORM 2004 (.zip)",
                 data=zip_buf,
                 file_name="SCORM_2004_Lesson.zip",
                 mime="application/zip",
@@ -1517,7 +1556,7 @@ if uploaded_pdf is not None:
 st.markdown(
     """
     <div class="footer-copyright">
-      © 2026 <strong>Tạo gói SCORM 2004 AI Pro</strong> • Hỗ trợ chuyển đổi bài giảng PDF, tạo thuyết minh AI & đóng gói chuẩn SCORM 2004 (3rd Edition).<br/>
+      © 2026 <strong>Tạo gói SCORM 2004 AI Pro</strong> • Hỗ trợ chuyển đổi bài giảng PDF, tạo thuyết minh AI & đóng gói chuẩn SCORM 2004 (Phiên bản 3).<br/>
       Lưu ý: Người dùng tự chịu trách nhiệm về bản quyền nội dung tài liệu tải lên và bảo mật khóa API cá nhân.
     </div>
     """,
