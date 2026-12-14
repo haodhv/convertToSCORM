@@ -48,21 +48,24 @@ st.markdown(
         content: "Giới hạn tối đa 200MB mỗi tệp";
         font-size: 0.8rem !important;
       }
-      [data-testid="stFileUploaderDropzone"] button[data-testid="stBaseButton-secondary"],
-      [data-testid="stFileUploaderDropzone"] button[data-testid="stBaseButton-secondary"] * {
+      [data-testid="stFileUploaderDropzone"] button[data-testid="stBaseButton-secondary"] {
+        display: inline-flex !important;
+        align-items: center !important;
+        justify-content: center !important;
+        text-align: center !important;
         font-size: 0 !important;
         line-height: 0 !important;
+        padding: 0.45rem 1rem !important;
       }
-      [data-testid="stFileUploaderDropzone"] button[data-testid="stBaseButton-secondary"] svg {
-        width: 1rem !important;
-        height: 1rem !important;
-        margin-right: 0.35rem !important;
+      [data-testid="stFileUploaderDropzone"] button[data-testid="stBaseButton-secondary"] > * {
+        display: none !important;
       }
       [data-testid="stFileUploaderDropzone"] button[data-testid="stBaseButton-secondary"]::after {
         content: "Chọn tệp";
         font-size: 0.875rem !important;
         line-height: 1.2 !important;
         font-weight: 500;
+        text-align: center;
       }
       section[data-testid="stSidebar"] > div:first-child {
         padding-top: 0.5rem !important;
@@ -170,9 +173,17 @@ st.markdown(
       div[data-testid="stVerticalBlockBorderWrapper"] {
         border-radius: 10px !important;
       }
-      .stButton > button {
+      .stButton > button,
+      .stDownloadButton > button {
         border-radius: 8px !important;
         font-weight: 600 !important;
+        display: inline-flex !important;
+        align-items: center !important;
+        justify-content: center !important;
+        text-align: center !important;
+      }
+      [data-testid="stExpander"] summary p {
+        white-space: nowrap !important;
       }
       .footer-copyright {
         margin-top: 1.4rem;
@@ -1291,7 +1302,7 @@ if uploaded_pdf is not None:
 
     with st.container(border=True):
         st.markdown("**✨ Tạo & Quản lý lời thuyết minh cho các trang chiếu**")
-        ai_col1, ai_col2, ai_col3 = st.columns([2, 1.2, 0.8])
+        ai_col1, ai_col2, ai_col3 = st.columns([1.85, 1.5, 0.65])
 
         with ai_col1:
             if st.button("🤖 AI tự động viết lời thuyết minh (Đối chiếu Trang chiếu + Tài liệu liên quan)", type="primary"):
