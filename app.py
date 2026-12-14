@@ -34,10 +34,21 @@ st.markdown(
         padding-top: 0.5rem !important;
       }
       div[data-testid="stSidebarHeader"] {
-        padding: 0.35rem 0.75rem 0.25rem 0.75rem !important;
+        display: flex !important;
+        align-items: center !important;
+        justify-content: space-between !important;
+        padding: 0.45rem 0.75rem 0.25rem 1rem !important;
         height: auto !important;
-        min-height: 2rem !important;
+        min-height: 2.2rem !important;
         margin-bottom: 0.25rem !important;
+      }
+      div[data-testid="stSidebarHeader"]::before {
+        content: "Trần Xuân Hào";
+        font-size: 0.98rem;
+        font-weight: 700;
+        letter-spacing: 0.01em;
+        white-space: nowrap;
+        margin-right: auto;
       }
       div[data-testid="stSidebarUserContent"] {
         padding-top: 0.25rem !important;
@@ -741,13 +752,19 @@ def build_player_html(
     main {{ flex: 1; display: flex; align-items: center; justify-content: center; padding: 16px; overflow-y: auto; position: relative; }}
     main img {{ max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 8px; box-shadow: 0 10px 25px rgba(0,0,0,0.5); background: #fff; }}
     .caption-box {{ position: absolute; bottom: 20px; left: 50%; transform: translateX(-50%); background: rgba(15, 23, 42, 0.9); padding: 10px 18px; border-radius: 8px; max-width: 80%; font-size: 14px; line-height: 1.5; text-align: center; border: 1px solid #334155; display: none; }}
-    .quiz-container {{ background: #1e293b; padding: 24px; border-radius: 12px; max-width: 720px; width: 100%; border: 1px solid #334155; display: none; }}
-    .quiz-container h2 {{ margin-bottom: 16px; font-size: 20px; color: #38bdf8; }}
-    .question-block {{ margin-bottom: 20px; padding-bottom: 16px; border-bottom: 1px solid #334155; }}
-    .question-block p {{ font-weight: 600; margin-bottom: 10px; }}
-    .option-label {{ display: block; padding: 8px 12px; margin: 6px 0; background: #0f172a; border-radius: 6px; cursor: pointer; border: 1px solid #334155; }}
-    .option-label:hover {{ border-color: #38bdf8; }}
-    .quiz-result {{ margin-top: 16px; padding: 14px; border-radius: 8px; font-weight: 600; display: none; }}
+    .quiz-container {{ background: #1e293b; padding: 26px; border-radius: 12px; max-width: 720px; width: 100%; border: 1px solid #334155; display: none; }}
+    .quiz-container h2 {{ margin-bottom: 14px; font-size: 19px; color: #38bdf8; }}
+    .question-text {{ font-size: 17px; font-weight: 600; line-height: 1.5; margin-bottom: 16px; color: #f8fafc; }}
+    .quiz-options {{ display: flex; flex-direction: column; gap: 10px; }}
+    .quiz-opt-btn {{ width: 100%; text-align: left; padding: 12px 16px; background: #0f172a; color: #f8fafc; border: 1px solid #334155; border-radius: 8px; cursor: pointer; font-size: 15px; line-height: 1.4; transition: border-color 0.15s, background 0.15s; }}
+    .quiz-opt-btn:hover:not(:disabled) {{ border-color: #38bdf8; background: #172554; }}
+    .quiz-opt-btn:disabled {{ cursor: default; opacity: 1; }}
+    .quiz-opt-btn.correct {{ background: #14532d; border-color: #22c55e; color: #dcfce7; }}
+    .quiz-opt-btn.wrong {{ background: #7f1d1d; border-color: #ef4444; color: #fee2e2; }}
+    .quiz-feedback {{ margin-top: 14px; padding: 12px 14px; border-radius: 8px; font-weight: 600; font-size: 14px; display: none; }}
+    .quiz-feedback.ok {{ background: rgba(22, 163, 74, 0.2); border: 1px solid #22c55e; color: #86efac; }}
+    .quiz-feedback.err {{ background: rgba(220, 38, 38, 0.2); border: 1px solid #ef4444; color: #fca5a5; }}
+    .quiz-result {{ margin-top: 16px; padding: 16px; border-radius: 8px; font-weight: 600; font-size: 15px; line-height: 1.5; display: none; }}
     footer {{ background: #1e293b; padding: 10px 20px; display: flex; justify-content: space-between; align-items: center; gap: 12px; border-top: 1px solid #334155; flex-wrap: wrap; }}
     .controls {{ display: flex; gap: 10px; align-items: center; }}
     .footer-right {{ display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }}
@@ -771,9 +788,10 @@ def build_player_html(
     <div class="caption-box" id="captionBox"></div>
 
     <div class="quiz-container" id="quizContainer">
-      <h2>📝 Bài kiểm tra củng cố kiến thức</h2>
-      <div id="quizQuestions"></div>
-      <button class="success" onclick="submitQuiz()">Nộp bài & Xem điểm</button>
+      <h2 id="quizHeader">📝 Câu hỏi trắc nghiệm</h2>
+      <div class="question-text" id="quizQuestionText"></div>
+      <div class="quiz-options" id="quizOptions"></div>
+      <div class="quiz-feedback" id="quizFeedback"></div>
       <div class="quiz-result" id="quizResult"></div>
     </div>
   </main>
@@ -796,11 +814,15 @@ def build_player_html(
     const passPercent = {pass_percent};
     const requireAudioFinish = {lock_flag};
     const hasQuiz = quizzes.length > 0;
-    const totalSteps = slides.length + (hasQuiz ? 1 : 0);
+    const totalSteps = slides.length + quizzes.length;
 
     let currentIndex = 0;
     let maxVisited = 0;
     let showCaption = false;
+    let scormTerminated = false;
+    let quizFinished = false;
+    let autoAdvanceTimer = null;
+    const quizAnswers = new Array(quizzes.length).fill(null);
     const completedAudioSlides = new Set();
 
     let scormAPI = null;
@@ -838,7 +860,26 @@ def build_player_html(
     }}
 
     function terminateSCORM() {{
-      if (scormAPI) scormAPI.Terminate("");
+      if (scormAPI && !scormTerminated) {{
+        scormTerminated = true;
+        scormAPI.Terminate("");
+      }}
+    }}
+
+    function closeScormLesson() {{
+      terminateSCORM();
+      try {{ window.open("", "_self"); }} catch (e) {{}}
+      try {{ window.close(); }} catch (e) {{}}
+      try {{ if (window.top && window.top !== window) window.top.close(); }} catch (e) {{}}
+      const resultDiv = document.getElementById("quizResult");
+      if (resultDiv) {{
+        const note = document.createElement("div");
+        note.style.marginTop = "8px";
+        note.style.fontSize = "13px";
+        note.style.fontWeight = "400";
+        note.textContent = "✅ Đã lưu kết quả và kết thúc phiên SCORM. Nếu trình duyệt chặn tự đóng, bạn có thể đóng cửa sổ này.";
+        resultDiv.appendChild(note);
+      }}
     }}
 
     const slideImg = document.getElementById("slideImg");
@@ -858,27 +899,75 @@ def build_player_html(
       }}
     }});
 
-    function renderQuiz() {{
-      const container = document.getElementById("quizQuestions");
-      container.innerHTML = quizzes.map((q, qIdx) => `
-        <div class="question-block">
-          <p>Câu ${{qIdx + 1}}: ${{q.question}}</p>
-          ${{q.options.map((opt, oIdx) => `
-            <label class="option-label">
-              <input type="radio" name="q_${{qIdx}}" value="${{oIdx}}" /> ${{opt}}
-            </label>
-          `).join("")}}
-        </div>
-      `).join("");
+    function escapeHtml(str) {{
+      return String(str)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;");
     }}
 
-    function submitQuiz() {{
-      let correct = 0;
-      quizzes.forEach((q, qIdx) => {{
-        const selected = document.querySelector(`input[name="q_${{qIdx}}"]:checked`);
-        if (selected && parseInt(selected.value) === q.answer) {{
-          correct++;
+    function renderQuizQuestion(qIdx) {{
+      const q = quizzes[qIdx];
+      const header = document.getElementById("quizHeader");
+      const qText = document.getElementById("quizQuestionText");
+      const optBox = document.getElementById("quizOptions");
+      const fbBox = document.getElementById("quizFeedback");
+      const resultDiv = document.getElementById("quizResult");
+
+      header.textContent = `📝 Câu hỏi ${{qIdx + 1}} / ${{quizzes.length}}`;
+      qText.textContent = q.question;
+      fbBox.style.display = "none";
+      fbBox.className = "quiz-feedback";
+      if (!quizFinished) resultDiv.style.display = "none";
+
+      const chosen = quizAnswers[qIdx];
+      const answered = chosen !== null;
+
+      optBox.innerHTML = q.options.map((opt, oIdx) => {{
+        let cls = "quiz-opt-btn";
+        if (answered) {{
+          if (oIdx === q.answer) cls += " correct";
+          else if (oIdx === chosen) cls += " wrong";
         }}
+        const disabledAttr = answered ? "disabled" : "";
+        return `<button class="${{cls}}" ${{disabledAttr}} onclick="selectQuizOption(${{qIdx}}, ${{oIdx}})"><strong>${{String.fromCharCode(65 + oIdx)}}.</strong> ${{escapeHtml(opt)}}</button>`;
+      }}).join("");
+
+      if (answered) {{
+        const isCorrect = chosen === q.answer;
+        fbBox.style.display = "block";
+        fbBox.className = "quiz-feedback " + (isCorrect ? "ok" : "err");
+        fbBox.textContent = isCorrect
+          ? "✅ Chính xác!"
+          : `❌ Chưa chính xác! Đáp án đúng là: ${{String.fromCharCode(65 + q.answer)}}. ${{q.options[q.answer]}}`;
+      }}
+    }}
+
+    function selectQuizOption(qIdx, oIdx) {{
+      if (quizAnswers[qIdx] !== null) return;
+      quizAnswers[qIdx] = oIdx;
+      renderQuizQuestion(qIdx);
+
+      const fbBox = document.getElementById("quizFeedback");
+      if (qIdx < quizzes.length - 1) {{
+        fbBox.textContent += " Đang chuyển sang câu hỏi tiếp theo...";
+        autoAdvanceTimer = setTimeout(() => {{
+          renderStep(currentIndex + 1);
+        }}, 1500);
+      }} else {{
+        fbBox.textContent += " Đang chấm điểm...";
+        autoAdvanceTimer = setTimeout(() => {{
+          finishAndCloseQuiz();
+        }}, 1200);
+      }}
+    }}
+
+    function finishAndCloseQuiz() {{
+      if (quizFinished) return;
+      quizFinished = true;
+      let correct = 0;
+      quizzes.forEach((q, idx) => {{
+        if (quizAnswers[idx] === q.answer) correct++;
       }});
 
       const percent = Math.round((correct / quizzes.length) * 100);
@@ -888,7 +977,7 @@ def build_player_html(
       const resultDiv = document.getElementById("quizResult");
       resultDiv.style.display = "block";
       resultDiv.style.background = passed ? "#14532d" : "#7f1d1d";
-      resultDiv.textContent = `Kết quả: Đúng ${{correct}}/${{quizzes.length}} câu (${{percent}}%) - ${{passed ? "ĐẠT" : "CHƯA ĐẠT (Yêu cầu " + passPercent + "%)"}}`;
+      resultDiv.textContent = `Kết quả: Đúng ${{correct}}/${{quizzes.length}} câu (${{percent}}%) - ${{passed ? "ĐẠT" : "CHƯA ĐẠT (Yêu cầu " + passPercent + "%)"}}. Bài SCORM sẽ tự động đóng sau 3 giây...`;
 
       if (scormAPI) {{
         scormAPI.SetValue("cmi.score.raw", String(percent));
@@ -897,26 +986,37 @@ def build_player_html(
         scormAPI.SetValue("cmi.score.scaled", String(scaled));
         scormAPI.SetValue("cmi.completion_status", "completed");
         scormAPI.SetValue("cmi.success_status", passed ? "passed" : "failed");
+        scormAPI.SetValue("cmi.exit", "normal");
         scormAPI.Commit("");
       }}
+
+      prevBtn.disabled = true;
+      nextBtn.disabled = true;
+      setTimeout(closeScormLesson, 3000);
     }}
 
     function renderStep(index) {{
+      if (autoAdvanceTimer) {{
+        clearTimeout(autoAdvanceTimer);
+        autoAdvanceTimer = null;
+      }}
       currentIndex = index;
       if (currentIndex > maxVisited) maxVisited = currentIndex;
 
-      prevBtn.disabled = currentIndex === 0;
+      prevBtn.disabled = currentIndex === 0 || quizFinished;
       nextBtn.textContent = "Trang sau →";
 
-      if (hasQuiz && currentIndex === slides.length) {{
+      if (hasQuiz && currentIndex >= slides.length) {{
+        const qIdx = currentIndex - slides.length;
         slideImg.style.display = "none";
         captionBox.style.display = "none";
         captionBtn.style.display = "none";
         audioPlayer.pause();
         audioPlayer.style.display = "none";
         quizContainer.style.display = "block";
-        nextBtn.disabled = true;
-        pageIndicator.textContent = `Bài kiểm tra (${{totalSteps}} / ${{totalSteps}})`;
+        renderQuizQuestion(qIdx);
+        nextBtn.disabled = currentIndex >= totalSteps - 1 || quizAnswers[qIdx] === null || quizFinished;
+        pageIndicator.textContent = `Câu hỏi ${{qIdx + 1}} / ${{quizzes.length}} (Trang ${{currentIndex + 1}} / ${{totalSteps}})`;
       }} else {{
         quizContainer.style.display = "none";
         slideImg.style.display = "block";
@@ -961,7 +1061,6 @@ def build_player_html(
 
     window.addEventListener("load", () => {{
       initSCORM();
-      if (hasQuiz) renderQuiz();
       renderStep(0);
     }});
     window.addEventListener("beforeunload", terminateSCORM);
