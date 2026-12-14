@@ -22,74 +22,83 @@ st.markdown(
     """
     <style>
       .block-container {
-        padding-top: 1rem !important;
-        padding-bottom: 1.25rem !important;
+        padding-top: 1.25rem !important;
+        padding-bottom: 1.5rem !important;
         max-width: 1280px;
       }
       header[data-testid="stHeader"] {
-        height: 1.8rem !important;
+        height: 2.2rem !important;
         background: transparent !important;
       }
       section[data-testid="stSidebar"] > div:first-child {
-        padding-top: 0 !important;
+        padding-top: 0.5rem !important;
       }
       div[data-testid="stSidebarHeader"] {
-        padding: 0.2rem 0.5rem 0 0.5rem !important;
-        height: 1.5rem !important;
-        min-height: 1.5rem !important;
-        margin-bottom: 0 !important;
+        padding: 0.35rem 0.75rem 0.25rem 0.75rem !important;
+        height: auto !important;
+        min-height: 2rem !important;
+        margin-bottom: 0.25rem !important;
       }
       div[data-testid="stSidebarUserContent"] {
-        padding-top: 0 !important;
-        margin-top: -0.35rem !important;
+        padding-top: 0.25rem !important;
+        margin-top: 0 !important;
       }
       div[data-testid="stMarkdownContainer"] p,
       div[data-testid="stMarkdownContainer"] li {
-        line-height: 1.38 !important;
-        margin-bottom: 0.22rem !important;
+        line-height: 1.52 !important;
+        margin-bottom: 0.42rem !important;
       }
       div[data-testid="stCaptionContainer"] p {
-        line-height: 1.28 !important;
-        margin-bottom: 0.1rem !important;
+        line-height: 1.42 !important;
+        margin-bottom: 0.25rem !important;
       }
       section[data-testid="stSidebar"] hr,
       .main hr {
-        margin: 0.55rem 0 !important;
+        margin: 0.9rem 0 !important;
       }
       div[data-testid="stVerticalBlock"] {
-        gap: 0.55rem !important;
+        gap: 0.85rem !important;
       }
       section[data-testid="stSidebar"] div[data-testid="stVerticalBlock"] {
-        gap: 0.42rem !important;
+        gap: 0.75rem !important;
       }
       .app-hero {
-        padding: 0.85rem 1.15rem;
+        padding: 1rem 1.3rem;
         border-radius: 12px;
         background: linear-gradient(135deg, rgba(37, 99, 235, 0.12), rgba(14, 165, 233, 0.08));
         border: 1px solid rgba(59, 130, 246, 0.25);
-        margin-bottom: 0.35rem;
+        margin-bottom: 0.5rem;
       }
       .app-hero-title {
         margin: 0;
-        font-size: 1.38rem;
+        font-size: 1.4rem;
         font-weight: 700;
-        line-height: 1.25;
+        line-height: 1.3;
         letter-spacing: -0.01em;
       }
       .app-hero-sub {
-        margin: 0.2rem 0 0 0;
-        font-size: 0.9rem;
-        opacity: 0.82;
-        line-height: 1.32;
+        margin: 0.35rem 0 0 0;
+        font-size: 0.92rem;
+        opacity: 0.85;
+        line-height: 1.45;
+      }
+      .sidebar-title {
+        margin: 0 0 0.35rem 0;
+        padding: 0;
+        font-size: 1.15rem;
+        font-weight: 700;
+        line-height: 1.35;
       }
       .sidebar-section-title {
         font-size: 0.82rem;
         font-weight: 700;
         text-transform: uppercase;
         letter-spacing: 0.04em;
-        opacity: 0.78;
-        margin: 0.1rem 0 0.15rem 0;
-        line-height: 1.25;
+        opacity: 0.8;
+        margin: 0.2rem 0 0.35rem 0;
+        padding-bottom: 0.25rem;
+        border-bottom: 1px solid rgba(128, 128, 128, 0.2);
+        line-height: 1.35;
       }
       div[data-testid="stVerticalBlockBorderWrapper"] {
         border-radius: 10px !important;
@@ -572,13 +581,28 @@ def _save_gtts_with_retry(text: str, slow: bool, output_path: str, retries: int 
     raise RuntimeError(f"Google TTS thất bại: {last_err}")
 
 
+def _normalize_tts_text(text: str) -> str:
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    normalized_lines = []
+    for ln in lines:
+        ln = re.sub(r"^[\-\*•#]+\s*", "", ln)
+        ln = ln.replace("**", "").replace("__", "").replace("`", "")
+        ln = re.sub(r"\s+", " ", ln).strip()
+        if not ln:
+            continue
+        if ln[-1] not in ".!?:;…":
+            ln += "."
+        normalized_lines.append(ln)
+    return " ".join(normalized_lines).strip()
+
+
 def generate_audio_bytes(
     text: str,
     voice: str,
     rate: str,
     engine: str = "gtts",
 ) -> tuple[bytes, str]:
-    clean_text = re.sub(r"\s+", " ", text).strip()
+    clean_text = _normalize_tts_text(text)
     if not clean_text:
         return b"", ""
 
@@ -586,7 +610,7 @@ def generate_audio_bytes(
         tmp_path = tmp.name
 
     try:
-        slow_flag = rate in ["-20%", "-10%"]
+        slow_flag = rate == "-20%"
         if engine == "gtts":
             _save_gtts_with_retry(clean_text, slow_flag, tmp_path)
             with open(tmp_path, "rb") as f:
@@ -944,7 +968,7 @@ with st.expander("📖 Hướng dẫn nhanh (4 bước)", expanded=False):
     )
 
 with st.sidebar:
-    st.markdown('<h3 style="margin: 0; padding: 0; font-size: 1.15rem; font-weight: 700;">⚙️ Cấu hình bài giảng</h3>', unsafe_allow_html=True)
+    st.markdown('<h3 class="sidebar-title">⚙️ Cấu hình bài giảng</h3>', unsafe_allow_html=True)
     lesson_title = st.text_input("Tên bài giảng", value="Bài giảng điện tử SCORM 2004")
 
     st.divider()
@@ -974,24 +998,25 @@ with st.sidebar:
     tts_engine = st.selectbox(
         "Bộ tạo giọng đọc AI",
         options=[
+            ("Google TTS tiếng Việt (Liền mạch, ổn định nhất)", "gtts"),
             ("Tự động (Ưu tiên Edge-TTS Nam/Nữ, lỗi tự chuyển Google TTS)", "edge_auto"),
             ("Chỉ dùng Microsoft Edge-TTS (Giữ đúng giọng Nam/Nữ)", "edge_only"),
-            ("Google TTS tiếng Việt (Chỉ có 1 giọng Nữ mặc định)", "gtts"),
         ],
         format_func=lambda x: x[0],
     )[1]
 
-    voice_option = st.selectbox(
-        "Giọng đọc Edge-TTS",
-        options=[
-            ("Nữ miền Bắc - Hoài My", "vi-VN-HoaiMyNeural"),
-            ("Nam miền Bắc - Nam Minh", "vi-VN-NamMinhNeural"),
-        ],
-        format_func=lambda x: x[0],
-    )[1]
-
-    if tts_engine == "gtts" and voice_option == "vi-VN-NamMinhNeural":
-        st.warning("⚠️ Google TTS chỉ có 1 giọng **Nữ** mặc định. Để đọc giọng **Nam (Nam Minh)**, hãy chọn **Edge-TTS** ở mục *Bộ tạo giọng đọc AI* phía trên.")
+    if tts_engine == "gtts":
+        voice_option = "vi-VN-HoaiMyNeural"
+        st.caption("Google TTS sử dụng giọng tiếng Việt chuẩn, đọc liền mạch.")
+    else:
+        voice_option = st.selectbox(
+            "Giọng đọc Edge-TTS",
+            options=[
+                ("Nữ miền Bắc - Hoài My", "vi-VN-HoaiMyNeural"),
+                ("Nam miền Bắc - Nam Minh", "vi-VN-NamMinhNeural"),
+            ],
+            format_func=lambda x: x[0],
+        )[1]
 
     speech_rate = st.select_slider(
         "Tốc độ đọc",
