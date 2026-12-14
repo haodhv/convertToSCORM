@@ -630,10 +630,13 @@ def generate_audio_bytes(
 
     try:
         slow_flag = rate == "-20%"
-        if engine == "gtts":
+        is_male = voice == "vi-VN-NamMinhNeural"
+
+        # Google TTS chỉ có giọng nữ; nếu người dùng chọn giọng Nam thì luôn dùng Edge-TTS NamMinhNeural để xuất đúng giọng
+        if engine == "gtts" and not is_male:
             _save_gtts_with_retry(clean_text, slow_flag, tmp_path)
             with open(tmp_path, "rb") as f:
-                return f.read(), "gTTS"
+                return f.read(), "gTTS (Nữ)"
 
         last_err = None
         for attempt in range(3):
@@ -646,16 +649,18 @@ def generate_audio_bytes(
                 last_err = e
                 time.sleep(1.0 * (attempt + 1))
 
-        if engine == "edge_auto":
+        if engine == "edge_auto" and not is_male:
             try:
                 _save_gtts_with_retry(clean_text, slow_flag, tmp_path)
                 with open(tmp_path, "rb") as f:
-                    return f.read(), "gTTS (dự phòng)"
+                    return f.read(), "gTTS (Nữ - dự phòng)"
             except Exception as gtts_err:
                 raise RuntimeError(
                     f"Không thể tạo âm thanh (Edge-TTS: {last_err}; {gtts_err})"
                 )
 
+        if is_male:
+            raise RuntimeError(f"Không thể tạo giọng Nam ({voice}) từ Edge-TTS: {last_err}")
         raise RuntimeError(f"Không thể tạo âm thanh từ Edge-TTS: {last_err}")
     finally:
         if os.path.exists(tmp_path):
@@ -1018,24 +1023,23 @@ with st.sidebar:
         "Bộ tạo giọng đọc AI",
         options=[
             ("Google TTS tiếng Việt (Liền mạch, ổn định nhất)", "gtts"),
-            ("Tự động (Ưu tiên Edge-TTS Nam/Nữ, lỗi tự chuyển Google TTS)", "edge_auto"),
-            ("Chỉ dùng Microsoft Edge-TTS (Giữ đúng giọng Nam/Nữ)", "edge_only"),
+            ("Tự động (Ưu tiên Edge-TTS, lỗi tự chuyển Google TTS)", "edge_auto"),
+            ("Chỉ dùng Microsoft Edge-TTS", "edge_only"),
         ],
         format_func=lambda x: x[0],
     )[1]
 
-    if tts_engine == "gtts":
-        voice_option = "vi-VN-HoaiMyNeural"
-        st.caption("Google TTS sử dụng giọng tiếng Việt chuẩn, đọc liền mạch.")
-    else:
-        voice_option = st.selectbox(
-            "Giọng đọc Edge-TTS",
-            options=[
-                ("Nữ miền Bắc - Hoài My", "vi-VN-HoaiMyNeural"),
-                ("Nam miền Bắc - Nam Minh", "vi-VN-NamMinhNeural"),
-            ],
-            format_func=lambda x: x[0],
-        )[1]
+    voice_option = st.selectbox(
+        "Giọng đọc (Nam / Nữ)",
+        options=[
+            ("Nữ (Hoài My / Google TTS)", "vi-VN-HoaiMyNeural"),
+            ("Nam (Nam Minh - Edge-TTS)", "vi-VN-NamMinhNeural"),
+        ],
+        format_func=lambda x: x[0],
+    )[1]
+
+    if tts_engine == "gtts" and voice_option == "vi-VN-NamMinhNeural":
+        st.caption("Google TTS chỉ có giọng Nữ, hệ thống sẽ tự dùng giọng Nam Minh (Edge-TTS) để xuất đúng giọng Nam.")
 
     speech_rate = st.select_slider(
         "Tốc độ đọc",
