@@ -1244,14 +1244,24 @@ if uploaded_refs:
         bad_names = ", ".join([s["name"] for s in empty_files])
         st.warning(f"⚠️ Không trích xuất được chữ từ tệp: **{bad_names}** (có thể là tệp PDF dạng ảnh quét chưa nhận dạng chữ nên AI không đọc được nội dung bên trong).")
 
+if uploaded_pdf is None:
+    if "pdf_name" in st.session_state:
+        st.session_state.pop("pdf_name", None)
+        st.session_state.pop("pdf_size", None)
+        st.session_state.quizzes = []
+        for k in list(st.session_state.keys()):
+            if k.startswith(("q_text_", "q_ans_")) or re.match(r"^q_\d+_opt_\d+$", k):
+                st.session_state.pop(k, None)
+
 if uploaded_pdf is not None:
     pdf_bytes = uploaded_pdf.read()
-
-    if (
+    is_new_pdf = (
         "pdf_name" not in st.session_state
         or st.session_state.pdf_name != uploaded_pdf.name
-        or st.session_state.get("pdf_dpi") != img_dpi
-    ):
+        or st.session_state.get("pdf_size") != uploaded_pdf.size
+    )
+
+    if is_new_pdf or st.session_state.get("pdf_dpi") != img_dpi:
         doc = fitz.open(stream=pdf_bytes, filetype="pdf")
         pages_img = []
         pages_text = []
@@ -1260,6 +1270,7 @@ if uploaded_pdf is not None:
             pages_text.append(page.get_text("text").strip())
 
         st.session_state.pdf_name = uploaded_pdf.name
+        st.session_state.pdf_size = uploaded_pdf.size
         st.session_state.pdf_dpi = img_dpi
         st.session_state.pages_img = pages_img
         st.session_state.pages_text = pages_text
@@ -1267,6 +1278,11 @@ if uploaded_pdf is not None:
         for i in range(len(pages_img)):
             st.session_state[f"note_{i}"] = ""
         st.session_state.script_loaded = None
+        if is_new_pdf:
+            st.session_state.quizzes = []
+            for k in list(st.session_state.keys()):
+                if k.startswith(("q_text_", "q_ans_")) or re.match(r"^q_\d+_opt_\d+$", k):
+                    st.session_state.pop(k, None)
 
     pages_img = st.session_state.pages_img
     pages_text = st.session_state.pages_text
