@@ -1,5 +1,6 @@
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import io
 import json
 import os
@@ -147,44 +148,121 @@ FREE_GEMINI_MODELS = [
 ]
 
 
+@st.cache_resource
+def get_shared_ai_cache() -> dict:
+    return {}
+
+
+def _cache_set(cache: dict, key: str, value, max_entries: int = 100):
+    if len(cache) >= max_entries and key not in cache:
+        oldest_key = next(iter(cache))
+        cache.pop(oldest_key, None)
+    cache[key] = value
+
+
+def _parse_key_items(raw_val) -> list[str]:
+    if not raw_val:
+        return []
+    if isinstance(raw_val, (list, tuple)):
+        items = [str(x).strip() for x in raw_val]
+    else:
+        items = re.split(r"[\s,;]+", str(raw_val).strip())
+    return [k for k in items if k]
+
+
+def get_system_api_keys() -> list[str]:
+    keys = []
+    try:
+        keys.extend(_parse_key_items(st.secrets.get("GEMINI_API_KEYS")))
+        keys.extend(_parse_key_items(st.secrets.get("GEMINI_API_KEY")))
+    except Exception:
+        pass
+    keys.extend(_parse_key_items(os.environ.get("GEMINI_API_KEYS", "")))
+    keys.extend(_parse_key_items(os.environ.get("GEMINI_API_KEY", "")))
+
+    deduped = []
+    for k in keys:
+        if k not in deduped:
+            deduped.append(k)
+    return deduped
+
+
+def build_hybrid_api_keys(user_api_key: str) -> list[str]:
+    system_keys = get_system_api_keys()
+    rotated_system = []
+    if system_keys:
+        offset = st.session_state.get("pool_key_offset", 0) % len(system_keys)
+        rotated_system = system_keys[offset:] + system_keys[:offset]
+        st.session_state["pool_key_offset"] = (offset + 1) % len(system_keys)
+
+    combined = []
+    user_k = user_api_key.strip()
+    if user_k:
+        combined.append(user_k)
+    for k in rotated_system:
+        if k not in combined:
+            combined.append(k)
+    return combined
+
+
 def call_gemini_with_fallback(
-    client: genai.Client,
+    api_keys: list[str],
     prompt: str,
     primary_model: str = "",
     temperature: float = 0.45,
     status_callback=None,
 ) -> tuple[str, str]:
+    if not api_keys:
+        raise RuntimeError("Chưa có Gemini API Key nào được cấu hình.")
+
     models_chain = [primary_model.strip()] if primary_model and primary_model.strip() else []
     for candidate in FREE_GEMINI_MODELS:
         if candidate not in models_chain:
             models_chain.append(candidate)
 
+    clients = {k: genai.Client(api_key=k) for k in api_keys}
+    invalid_keys = set()
     last_error = None
-    for m_idx, model_name in enumerate(models_chain):
-        for attempt in range(3):
-            try:
-                response = client.models.generate_content(
-                    model=model_name,
-                    contents=prompt,
-                    config=types.GenerateContentConfig(
-                        response_mime_type="application/json",
-                        temperature=temperature,
-                    ),
-                )
-                if response and response.text:
-                    return _clean_json_text(response.text), model_name
-            except Exception as e:
-                last_error = e
-                err_str = str(e).lower()
-                is_rate_limit = any(k in err_str for k in ["429", "quota", "rate", "resource_exhausted", "overloaded", "503"])
+    multi_key = len(api_keys) > 1
 
-                if is_rate_limit and attempt < 2:
-                    wait_sec = 4 * (attempt + 1)
-                    if status_callback:
-                        status_callback(f"⏳ {model_name} đang chạm giới hạn tốc độ, tự động thử lại sau {wait_sec}s...")
-                    time.sleep(wait_sec)
-                else:
-                    break
+    for m_idx, model_name in enumerate(models_chain):
+        for k_idx, api_key in enumerate(api_keys):
+            if api_key in invalid_keys:
+                continue
+            client = clients[api_key]
+            max_attempts = 1 if multi_key else 2
+
+            for attempt in range(max_attempts):
+                try:
+                    response = client.models.generate_content(
+                        model=model_name,
+                        contents=prompt,
+                        config=types.GenerateContentConfig(
+                            response_mime_type="application/json",
+                            temperature=temperature,
+                        ),
+                    )
+                    if response and response.text:
+                        return _clean_json_text(response.text), model_name
+                except Exception as e:
+                    last_error = e
+                    err_str = str(e).lower()
+                    is_invalid_key = any(k in err_str for k in ["api_key_invalid", "invalid api key", "permission_denied", "401", "403"])
+                    is_rate_limit = any(k in err_str for k in ["429", "quota", "rate", "resource_exhausted", "overloaded", "503"])
+
+                    if is_invalid_key:
+                        invalid_keys.add(api_key)
+                        break
+
+                    if is_rate_limit and attempt < max_attempts - 1:
+                        wait_sec = 3 * (attempt + 1)
+                        if status_callback:
+                            status_callback(f"⏳ {model_name} đang chạm giới hạn tốc độ, tự động thử lại sau {wait_sec}s...")
+                        time.sleep(wait_sec)
+                    else:
+                        if multi_key and is_rate_limit and k_idx < len(api_keys) - 1 and status_callback:
+                            status_callback(f"🔑 Key #{k_idx + 1} hết lượt trên {model_name}, đang xoay sang Key #{k_idx + 2}...")
+                        break
 
         if m_idx < len(models_chain) - 1 and status_callback:
             status_callback(f"🔄 {model_name} không khả dụng hoặc hết lượt, đang chuyển sang {models_chain[m_idx + 1]}...")
@@ -192,19 +270,31 @@ def call_gemini_with_fallback(
     raise RuntimeError(f"Không thể nhận phản hồi từ Gemini AI: {last_error}")
 
 
+def _make_content_hash(*parts) -> str:
+    payload = json.dumps(parts, ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
 def generate_ai_narrations(
-    api_key: str,
+    api_keys: list[str],
     slide_texts: list[str],
     ref_text: str,
     style_instruction: str,
     add_intro_outro: bool = True,
     progress_callback=None,
 ) -> tuple[list[str], set[str]]:
-    client = genai.Client(api_key=api_key.strip())
+    cache = get_shared_ai_cache()
+    cache_key = "narr_" + _make_content_hash(slide_texts, ref_text[:50000], style_instruction, add_intro_outro)
+    cached = cache.get(cache_key)
+    if cached:
+        if progress_callback:
+            progress_callback(1.0, "⚡ Đã tải nhanh lời thuyết minh từ bộ nhớ đệm (tiết kiệm quota)!")
+        return list(cached["results"]), set(cached["used_models"]) | {"cache"}
+
     total_slides = len(slide_texts)
     results = [""] * total_slides
     used_models = set()
-    batch_size = 12
+    batch_size = 20
 
     for start_idx in range(0, total_slides, batch_size):
         end_idx = min(start_idx + batch_size, total_slides)
@@ -259,7 +349,7 @@ DANH SÁCH CÁC SLIDE CẦN BIÊN SOẠN:
 """
 
         raw_json, actual_model = call_gemini_with_fallback(
-            client=client,
+            api_keys=api_keys,
             prompt=prompt,
             temperature=0.45,
             status_callback=lambda msg: progress_callback(start_idx / total_slides, msg) if progress_callback else None,
@@ -279,18 +369,26 @@ DANH SÁCH CÁC SLIDE CẦN BIÊN SOẠN:
         if end_idx < total_slides:
             time.sleep(1.5)
 
+    if any(r.strip() for r in results):
+        _cache_set(cache, cache_key, {"results": list(results), "used_models": list(used_models)})
+
     if progress_callback:
         progress_callback(1.0, "✅ Hoàn tất tạo lời thuyết minh AI!")
     return results, used_models
 
 
 def generate_ai_quizzes(
-    api_key: str,
+    api_keys: list[str],
     slide_texts: list[str],
     ref_text: str,
     num_questions: int = 5,
 ) -> tuple[list[dict], str]:
-    client = genai.Client(api_key=api_key.strip())
+    cache = get_shared_ai_cache()
+    cache_key = "quiz_" + _make_content_hash(slide_texts, ref_text[:25000], num_questions)
+    cached = cache.get(cache_key)
+    if cached:
+        return [dict(q) for q in cached["quizzes"]], f"{cached['model']} (cache)"
+
     combined_slides = "\n".join(
         [f"Slide {i + 1}: {t.strip()}" for i, t in enumerate(slide_texts) if t.strip()]
     )[:20000]
@@ -314,7 +412,7 @@ Trả về một mảng JSON gồm {num_questions} phần tử, mỗi phần t�
 """
 
     raw_json, actual_model = call_gemini_with_fallback(
-        client=client,
+        api_keys=api_keys,
         prompt=prompt,
         temperature=0.3,
     )
@@ -332,6 +430,8 @@ Trả về một mảng JSON gồm {num_questions} phần tử, mỗi phần t�
                 "options": [str(opts[i]).strip() for i in range(4)],
                 "answer": int(q.get("answer", 0)) % 4,
             })
+    if clean_quizzes:
+        _cache_set(cache, cache_key, {"quizzes": [dict(q) for q in clean_quizzes], "model": actual_model})
     return clean_quizzes, actual_model
 
 
@@ -792,11 +892,14 @@ with st.sidebar:
 
     st.divider()
     st.markdown("**🤖 Cấu hình Gemini AI**")
+    system_pool = get_system_api_keys()
+    if system_pool:
+        st.success(f"🔑 Đã kết nối sẵn **{len(system_pool)} API Key hệ thống** (tự động xoay vòng). Có thể dùng ngay hoặc nhập Key riêng bên dưới để ưu tiên.")
     user_api_key = st.text_input(
-        "Nhập Gemini API Key của bạn",
+        "Nhập Gemini API Key cá nhân" + (" (Tùy chọn)" if system_pool else ""),
         type="password",
         placeholder="AIzaSy...",
-        help="Mỗi người dùng nhập API Key cá nhân để dùng hạn mức miễn phí riêng.",
+        help="Nếu nhập Key cá nhân, hệ thống sẽ ưu tiên Key này trước khi dùng Pool Key hệ thống.",
     )
     st.caption("Lấy Key miễn phí: vào [Google AI Studio](https://aistudio.google.com/apikey) → Create API key → chọn `+ Create project`.")
     st.caption("⚡ Tự động chọn & chuyển dự phòng theo thứ tự ưu tiên: `gemini-3.8-flash` → `gemini-4-hydrogen` → `gemini-3.5-flash-lite` → `gemini-3.1-flash-lite` → `gemini-2.5-flash` → `gemini-2.5-flash-lite`.")
@@ -917,14 +1020,15 @@ if uploaded_pdf is not None:
 
         with ai_col1:
             if st.button("🤖 AI tự động viết lời thuyết minh (Đối chiếu Slide + Tài liệu liên quan)", type="primary"):
-                if not user_api_key.strip():
-                    st.error("⚠️ Vui lòng nhập **Gemini API Key** của bạn ở thanh cấu hình bên trái.")
+                active_keys = build_hybrid_api_keys(user_api_key)
+                if not active_keys:
+                    st.error("⚠️ Vui lòng nhập **Gemini API Key** của bạn ở thanh cấu hình bên trái (hoặc cấu hình `GEMINI_API_KEYS` trong Secrets).")
                 else:
                     ai_progress = st.progress(0)
                     ai_status = st.empty()
                     try:
                         generated_notes, used_models = generate_ai_narrations(
-                            api_key=user_api_key,
+                            api_keys=active_keys,
                             slide_texts=pages_text,
                             ref_text=ref_combined_cache,
                             style_instruction=narration_style,
@@ -1125,13 +1229,14 @@ if uploaded_pdf is not None:
             st.write("")
             st.write("")
             if st.button("🤖 AI tự động tạo câu hỏi trắc nghiệm từ bài giảng"):
-                if not user_api_key.strip():
-                    st.error("⚠️ Vui lòng nhập **Gemini API Key** của bạn ở thanh cấu hình bên trái.")
+                active_keys = build_hybrid_api_keys(user_api_key)
+                if not active_keys:
+                    st.error("⚠️ Vui lòng nhập **Gemini API Key** của bạn ở thanh cấu hình bên trái (hoặc cấu hình `GEMINI_API_KEYS` trong Secrets).")
                 else:
                     with st.spinner("Gemini AI đang biên soạn câu hỏi trắc nghiệm..."):
                         try:
                             ai_qs, used_m = generate_ai_quizzes(
-                                api_key=user_api_key,
+                                api_keys=active_keys,
                                 slide_texts=pages_text,
                                 ref_text=ref_combined_cache,
                                 num_questions=int(num_ai_q),
