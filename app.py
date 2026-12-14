@@ -161,39 +161,58 @@ def extract_reference_details(uploaded_files) -> tuple[str, list[dict]]:
             all_chunks.append(f"=== TÀI LIỆU THAM KHẢO: {f.name} ===\n{clean_t}")
 
     combined = "\n\n".join(all_chunks)
-    return combined[:90000], file_stats
+    return combined[:200000], file_stats
 
 
-def select_relevant_ref_for_batch(ref_text: str, slides_payload: list[dict], max_chars: int = 32000) -> str:
+def select_relevant_ref_for_batch(ref_text: str, slides_payload: list[dict], max_chars: int = 60000) -> str:
     if not ref_text.strip():
         return ""
     if len(ref_text) <= max_chars:
         return ref_text
 
-    # Tách tài liệu thành các đoạn và ưu tiên đoạn chứa từ khóa xuất hiện trong cụm slide hiện tại
+    # Gom các dòng thành từng khối ngữ nghĩa (~700 ký tự) để giữ trọn đoạn giải thích và ví dụ đi kèm từ khóa
+    raw_lines = [ln.strip() for ln in ref_text.splitlines() if ln.strip()]
+    chunks = []
+    buf = []
+    buf_len = 0
+    for ln in raw_lines:
+        buf.append(ln)
+        buf_len += len(ln) + 1
+        if buf_len >= 700:
+            chunks.append("\n".join(buf))
+            buf = []
+            buf_len = 0
+    if buf:
+        chunks.append("\n".join(buf))
+
     batch_words = set(
         w.lower()
         for item in slides_payload
-        for w in re.findall(r"\w{3,}", item["slide_content"])
+        for w in re.findall(r"\w{2,}", item["slide_content"])
     )
-    paragraphs = [p.strip() for p in ref_text.split("\n") if p.strip()]
-    scored = []
-    for idx, p in enumerate(paragraphs):
-        p_words = set(w.lower() for w in re.findall(r"\w{3,}", p))
-        overlap = len(batch_words & p_words)
-        scored.append((overlap, idx, p))
 
-    scored.sort(key=lambda x: (-x[0], x[1]))
+    scores = []
+    for idx, ch in enumerate(chunks):
+        c_words = set(w.lower() for w in re.findall(r"\w{2,}", ch))
+        scores.append(len(batch_words & c_words))
+
+    # Cộng thêm điểm lân cận để giữ nguyên mạch nội dung trước/sau đoạn khớp từ khóa
+    ranked = []
+    for idx, ch in enumerate(chunks):
+        neighbor_boost = (scores[idx - 1] if idx > 0 else 0) * 0.4 + (scores[idx + 1] if idx + 1 < len(chunks) else 0) * 0.4
+        ranked.append((scores[idx] + neighbor_boost, idx, ch))
+
+    ranked.sort(key=lambda x: (-x[0], x[1]))
     selected = []
     total_len = 0
-    for _, idx, p in scored:
-        if total_len + len(p) + 1 > max_chars:
+    for _, idx, ch in ranked:
+        if total_len + len(ch) + 2 > max_chars:
             continue
-        selected.append((idx, p))
-        total_len += len(p) + 1
+        selected.append((idx, ch))
+        total_len += len(ch) + 2
 
     selected.sort(key=lambda x: x[0])
-    return "\n".join(p for _, p in selected)
+    return "\n\n".join(ch for _, ch in selected)
 
 
 def _clean_json_text(raw_text: str) -> str:
@@ -355,7 +374,7 @@ def generate_ai_narrations(
     total_slides = len(slide_texts)
     results = [""] * total_slides
     used_models = set()
-    batch_size = 20
+    batch_size = 10
 
     for start_idx in range(0, total_slides, batch_size):
         end_idx = min(start_idx + batch_size, total_slides)
@@ -373,27 +392,27 @@ def generate_ai_narrations(
                 "slide_content": raw_s if raw_s else "(Slide chỉ có hình ảnh/sơ đồ hoặc tiêu đề ngắn)",
             })
 
-        relevant_ref = select_relevant_ref_for_batch(ref_text, slides_payload, max_chars=32000)
+        relevant_ref = select_relevant_ref_for_batch(ref_text, slides_payload, max_chars=60000)
 
         if relevant_ref.strip():
-            ref_block = f"""NGUỒN TÀI LIỆU THAM KHẢO CHÍNH THỨC (BẮT BUỘC SỬ DỤNG):
+            ref_block = f"""NGUỒN TÀI LIỆU LIÊN QUAN CHÍNH THỨC (BẮT BUỘC KHAI THÁC TRIỆT ĐỂ):
 {relevant_ref}
 
-NHIỆM VỤ KẾT HỢP TÀI LIỆU (RẤT QUAN TRỌNG):
-- Slide bài giảng chỉ chứa các ý tóm tắt/tiêu đề ngắn. Bạn BẮT BUỘC phải đối chiếu tiêu đề và từ khóa của từng slide với NGUỒN TÀI LIỆU THAM KHẢO ở trên.
-- Trích xuất các định nghĩa chuẩn xác, luận điểm giải thích sâu, quy trình chi tiết, số liệu hoặc ví dụ cụ thể có trong tài liệu tham khảo để đưa vào lời thuyết minh cho từng slide.
-- Tuyệt đối KHÔNG chỉ đọc lại hoặc diễn giải quanh quẩn mấy chữ ngắn ngủi trên slide khi trong tài liệu tham khảo có nội dung giải thích cho phần đó."""
+NHIỆM VỤ BIÊN SOẠN TỪ Ý CHÍNH SLIDE + TÀI LIỆU LIÊN QUAN (RẤT QUAN TRỌNG):
+- Nội dung trên mỗi slide chỉ là các ý chính / tiêu đề / gạch đầu dòng tóm tắt. Xem đây là KHUNG DÀN Ý bắt buộc phải phủ kín.
+- Với MỖI ý chính xuất hiện trên slide, hãy tra cứu trong NGUỒN TÀI LIỆU LIÊN QUAN ở trên để lấy đầy đủ: định nghĩa chuẩn xác, bản chất/nguyên lý, lập luận giải thích chi tiết, quy trình từng bước, số liệu và ví dụ minh họa cụ thể.
+- Kết hợp thành một bài thuyết minh hoàn chỉnh, sâu sắc, mạch lạc như giảng viên đang trực tiếp giảng bài trên lớp; tuyệt đối KHÔNG đọc vẹt lại vài chữ ngắn ngủi trên slide hay bỏ sót ý chính nào."""
         else:
-            ref_block = "Không có tài liệu tham khảo đính kèm. Hãy phân tích và giảng giải mở rộng dựa trên nội dung từng slide."
+            ref_block = "Không có tài liệu liên quan đính kèm. Hãy xem các ý trên slide là khung dàn ý chính, từ đó diễn giải đầy đủ, rõ ràng, có ví dụ minh họa phù hợp để người học hiểu trọn vẹn."
 
         intro_outro_rule = ""
         if add_intro_outro:
             if start_idx == 0:
                 intro_outro_rule += "- Riêng Slide 1: mở đầu bằng lời chào thân thiện tới người học và giới thiệu tên bài học.\n"
             if end_idx == total_slides:
-                intro_outro_rule += f"- Riêng Slide {total_slides}: tóm tắt thông điệp chính và gửi lời cảm ơn người học đã theo dõi bài giảng.\n"
+                intro_outro_rule += f"- Riêng Slide {total_slides}: tóm tắt thông điệp cốt lõi toàn bài và gửi lời cảm ơn người học đã theo dõi.\n"
 
-        prompt = f"""Bạn là giảng viên chuyên ngành đang biên soạn lời thuyết minh (kịch bản đọc audio) cho bài giảng điện tử E-Learning gồm {total_slides} slide.
+        prompt = f"""Bạn là giảng viên chuyên ngành đang biên soạn bản thuyết minh hoàn chỉnh (kịch bản đọc audio) cho bài giảng điện tử E-Learning gồm {total_slides} slide.
 
 {ref_block}
 
@@ -401,8 +420,8 @@ YÊU CẦU PHONG CÁCH GIẢNG:
 {style_instruction}
 
 QUY TẮC BẮT BUỘC:
-1. Viết bằng tiếng Việt tự nhiên, mạch lạc, dùng văn nói sư phạm để phần mềm đọc thành giọng nói (TTS).
-2. Không dùng ký tự đặc biệt (*, #, -, •) hay định dạng markdown. Viết thành câu văn hoàn chỉnh có dấu chấm, dấu phẩy ngắt nghỉ rõ ràng.
+1. Viết bằng tiếng Việt tự nhiên, mạch lạc, văn nói sư phạm trôi chảy, chuyển ý mượt mà giữa các slide (tránh lặp lại máy móc câu mở đầu giống nhau ở mọi slide).
+2. Không dùng ký tự đặc biệt (*, #, -, •) hay định dạng markdown. Viết thành câu văn hoàn chỉnh có dấu chấm, dấu phẩy ngắt nghỉ rõ ràng để đọc thành giọng nói (TTS) tự nhiên.
 {intro_outro_rule}3. Trả về KẾT QUẢ DUY NHẤT là một mảng JSON hợp lệ gồm các object có 2 trường: "slide_number" (số nguyên) và "narration" (chuỗi lời thuyết minh).
 
 DANH SÁCH CÁC SLIDE CẦN BIÊN SOẠN:
