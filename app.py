@@ -16,7 +16,7 @@ from gtts import gTTS
 import fitz  # PyMuPDF
 import streamlit as st
 
-st.set_page_config(page_title="PDF sang SCORM 2004 AI Pro", layout="wide")
+st.set_page_config(page_title="PDF sang SCORM 2004 AI Bro", layout="wide")
 
 st.markdown(
     """
@@ -1141,7 +1141,7 @@ def build_player_html(
 st.markdown(
     """
     <div class="app-hero">
-      <div class="app-hero-title">🎓 Tạo gói SCORM 2004 AI Pro</div>
+      <div class="app-hero-title">🎓 Tạo gói SCORM 2004 AI Bro</div>
       <p class="app-hero-sub">Chuyển đổi bài giảng PDF thành khóa học SCORM 2004 chuẩn LMS với lời thuyết minh AI, giọng đọc tự nhiên và bài kiểm tra trắc nghiệm.</p>
     </div>
     """,
@@ -1229,7 +1229,7 @@ with st.sidebar:
     require_audio_finish = st.checkbox("Khóa nút Trang sau cho đến khi nghe hết âm thanh", value=False)
 
     st.divider()
-    st.caption("© 2026 Công cụ Tạo bài giảng SCORM 2004 AI Pro. Phát triển hỗ trợ giảng dạy số.")
+    st.caption("© 2026 Công cụ Tạo bài giảng SCORM 2004 AI Bro. Phát triển hỗ trợ giảng dạy số.")
 
 col_up1, col_up2 = st.columns(2)
 with col_up1:
@@ -1600,7 +1600,7 @@ if uploaded_pdf is not None:
 st.markdown(
     """
     <div class="footer-copyright">
-      © 2026 <strong>Tạo gói SCORM 2004 AI Pro</strong> • Hỗ trợ chuyển đổi bài giảng PDF, tạo thuyết minh AI & đóng gói chuẩn SCORM 2004 (Phiên bản 3).<br/>
+      © 2026 <strong>Tạo gói SCORM 2004 AI Bro</strong> • Hỗ trợ chuyển đổi bài giảng PDF, tạo thuyết minh AI & đóng gói chuẩn SCORM 2004 (Phiên bản 3).<br/>
       Lưu ý: Người dùng tự chịu trách nhiệm về bản quyền nội dung tài liệu tải lên và bảo mật khóa API cá nhân.
     </div>
     """,
