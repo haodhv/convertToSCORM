@@ -48,23 +48,33 @@ st.markdown(
         content: "Giới hạn tối đa 200MB mỗi tệp";
         font-size: 0.8rem !important;
       }
-      [data-testid="stFileUploaderDropzone"] button[data-testid="stBaseButton-secondary"] {
+      [data-testid="stFileUploaderDropzone"] button[data-testid="stBaseButton-secondary"],
+      [data-testid="stFileUploaderDropzone"] button[data-testid="stBaseButton-secondary"] * {
         font-size: 0 !important;
+        line-height: 0 !important;
+      }
+      [data-testid="stFileUploaderDropzone"] button[data-testid="stBaseButton-secondary"] svg {
+        width: 1rem !important;
+        height: 1rem !important;
+        margin-right: 0.35rem !important;
       }
       [data-testid="stFileUploaderDropzone"] button[data-testid="stBaseButton-secondary"]::after {
         content: "Chọn tệp";
         font-size: 0.875rem !important;
+        line-height: 1.2 !important;
+        font-weight: 500;
       }
       section[data-testid="stSidebar"] > div:first-child {
         padding-top: 0.5rem !important;
       }
       div[data-testid="stSidebarHeader"] {
+        position: relative !important;
         display: flex !important;
         align-items: center !important;
-        justify-content: space-between !important;
-        padding: 0.4rem 0.75rem 0.1rem 1rem !important;
+        justify-content: center !important;
+        padding: 0.45rem 2.2rem 0.1rem 2.2rem !important;
         height: auto !important;
-        min-height: 2.1rem !important;
+        min-height: 2.2rem !important;
         margin-bottom: 0 !important;
       }
       div[data-testid="stSidebarHeader"]::before {
@@ -74,7 +84,14 @@ st.markdown(
         letter-spacing: 0.01em;
         line-height: 1.25;
         white-space: nowrap;
-        margin-right: auto;
+        text-align: center;
+        margin: 0 auto;
+      }
+      div[data-testid="stSidebarCollapseButton"] {
+        position: absolute !important;
+        right: 0.5rem !important;
+        top: 50% !important;
+        transform: translateY(-50%) !important;
       }
       div[data-testid="stSidebarUserContent"] {
         padding-top: 0.1rem !important;
@@ -83,6 +100,7 @@ st.markdown(
       div[data-testid="stSidebarUserContent"]::before {
         content: "Khoa Tin học - Trường Sư Phạm";
         display: block;
+        text-align: center;
         font-size: 0.84rem;
         font-weight: 500;
         opacity: 0.8;
