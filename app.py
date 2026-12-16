@@ -387,6 +387,11 @@ def get_genai_client(api_key: str) -> genai.Client:
     return genai.Client(api_key=api_key)
 
 
+@st.cache_resource
+def get_model_runtime_state() -> dict:
+    return {"preferred_model": "", "unavailable_models": set()}
+
+
 def _cache_set(cache: dict, key: str, value, max_entries: int = 100):
     if len(cache) >= max_entries and key not in cache:
         oldest_key = next(iter(cache))
@@ -449,51 +454,53 @@ def call_gemini_with_fallback(
     if not api_keys:
         raise RuntimeError("Chưa có Gemini API Key nào được cấu hình.")
 
-    models_chain = [primary_model.strip()] if primary_model and primary_model.strip() else []
+    runtime_state = get_model_runtime_state()
+    unavailable_models = runtime_state["unavailable_models"]
+    preferred = primary_model.strip() or runtime_state.get("preferred_model", "")
+
+    models_chain = []
+    if preferred and preferred not in unavailable_models:
+        models_chain.append(preferred)
     for candidate in FREE_GEMINI_MODELS:
-        if candidate not in models_chain:
+        if candidate not in models_chain and candidate not in unavailable_models:
             models_chain.append(candidate)
+    if not models_chain:
+        unavailable_models.clear()
+        models_chain = list(FREE_GEMINI_MODELS)
 
     invalid_keys = set()
     last_error = None
-    multi_key = len(api_keys) > 1
 
-    for m_idx, model_name in enumerate(models_chain):
-        for k_idx, api_key in enumerate(api_keys):
+    for model_name in models_chain:
+        model_not_found = False
+        for api_key in api_keys:
             if api_key in invalid_keys:
                 continue
             client = get_genai_client(api_key)
-            max_attempts = 1 if multi_key else 2
-
-            for attempt in range(max_attempts):
-                try:
-                    response = client.models.generate_content(
-                        model=model_name,
-                        contents=prompt,
-                        config=types.GenerateContentConfig(
-                            response_mime_type="application/json",
-                            temperature=temperature,
-                        ),
-                    )
-                    if response and response.text:
-                        return _clean_json_text(response.text), model_name
-                except Exception as e:
-                    last_error = e
-                    err_str = str(e).lower()
-                    is_invalid_key = any(k in err_str for k in ["api_key_invalid", "invalid api key", "permission_denied", "401", "403"])
-                    is_rate_limit = any(k in err_str for k in ["429", "quota", "rate", "resource_exhausted", "overloaded", "503"])
-
-                    if is_invalid_key:
-                        invalid_keys.add(api_key)
-                        break
-
-                    if is_rate_limit and attempt < max_attempts - 1:
-                        wait_sec = 3 * (attempt + 1)
-                        if status_callback:
-                            status_callback("⏳ Hệ thống đang xử lý, vui lòng đợi trong giây lát...")
-                        time.sleep(wait_sec)
-                    else:
-                        break
+            try:
+                response = client.models.generate_content(
+                    model=model_name,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(
+                        response_mime_type="application/json",
+                        temperature=temperature,
+                    ),
+                )
+                if response and response.text:
+                    runtime_state["preferred_model"] = model_name
+                    return _clean_json_text(response.text), model_name
+            except Exception as e:
+                last_error = e
+                err_str = str(e).lower()
+                if any(k in err_str for k in ["api_key_invalid", "invalid api key", "permission_denied", "401", "403"]):
+                    invalid_keys.add(api_key)
+                    continue
+                if any(k in err_str for k in ["404", "not_found", "not found", "is not supported"]):
+                    unavailable_models.add(model_name)
+                    model_not_found = True
+                    break
+        if model_not_found:
+            continue
 
     raise RuntimeError(f"Không thể nhận phản hồi từ Gemini AI: {last_error}")
 
@@ -545,7 +552,9 @@ def generate_ai_narrations(
                 slide_entry["matched_reference"] = matched_ref
             slides_payload.append(slide_entry)
 
-        relevant_ref = select_relevant_ref_for_batch(ref_text, slides_payload, ref_chunks=ref_chunks, max_chars=55000)
+        has_per_slide_ref = any("matched_reference" in item for item in slides_payload)
+        ref_budget = 12000 if has_per_slide_ref else 22000
+        relevant_ref = select_relevant_ref_for_batch(ref_text, slides_payload, ref_chunks=ref_chunks, max_chars=ref_budget)
 
         if relevant_ref.strip():
             ref_block = f"""NGUỒN TÀI LIỆU LIÊN QUAN CHÍNH THỨC (CƠ SỞ KHOA HỌC BẮT BUỘC):
