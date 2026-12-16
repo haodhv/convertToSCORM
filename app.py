@@ -590,14 +590,23 @@ DANH SÁCH CÁC SLIDE CẦN BIÊN SOẠN:
         used_models.add(actual_model)
 
         parsed = json.loads(raw_json)
-        if isinstance(parsed, dict) and "slides" in parsed:
-            parsed = parsed["slides"]
+        if isinstance(parsed, dict):
+            list_val = next((v for v in parsed.values() if isinstance(v, list)), None)
+            if list_val is not None:
+                parsed = list_val
+            else:
+                parsed = [{"slide_number": k, "narration": v} for k, v in parsed.items()]
 
-        for item in parsed:
-            s_num = int(item.get("slide_number", 0)) - 1
-            narr = str(item.get("narration", "")).strip()
-            if 0 <= s_num < total_slides:
-                results[s_num] = narr
+        if isinstance(parsed, list):
+            for seq_idx, item in enumerate(parsed):
+                if not isinstance(item, dict):
+                    continue
+                raw_num = str(item.get("slide_number", item.get("slide", start_idx + seq_idx + 1)))
+                m_num = re.search(r"\d+", raw_num)
+                s_num = (int(m_num.group(0)) - 1) if m_num else (start_idx + seq_idx)
+                narr = str(item.get("narration", item.get("text", item.get("content", "")))).strip()
+                if 0 <= s_num < total_slides and narr:
+                    results[s_num] = narr
 
         if end_idx < total_slides:
             time.sleep(1.5)
@@ -1636,12 +1645,19 @@ if uploaded_pdf is not None:
                             add_intro_outro=add_intro_outro,
                             progress_callback=lambda p, msg: (ai_progress.progress(p), ai_status.text(msg)),
                         )
+                        filled_count = 0
                         for i, txt in enumerate(generated_notes):
-                            st.session_state[f"note_{i}"] = txt
+                            clean_note = str(txt).strip()
+                            st.session_state[f"note_{i}"] = clean_note
+                            if clean_note:
+                                filled_count += 1
                         ref_note = f" (đã kết hợp {len(ref_combined_cache):,} ký tự tài liệu tham khảo)" if ref_combined_cache else ""
-                        ai_status.success(f"✅ Đã soạn xong lời thuyết minh cho {len(pages_img)} trang{ref_note}!")
+                        st.session_state["ai_narr_done_msg"] = f"✅ Đã soạn và điền lời thuyết minh cho {filled_count}/{len(pages_img)} trang{ref_note}!"
+                        st.rerun()
                     except Exception as e:
                         st.error(f"❌ Lỗi khi gọi Gemini AI: {e}")
+            if "ai_narr_done_msg" in st.session_state:
+                st.success(st.session_state.pop("ai_narr_done_msg"))
 
         with ai_col2:
             with st.expander("📂 Nạp từ tệp Word / Văn bản"):
