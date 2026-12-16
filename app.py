@@ -7,6 +7,9 @@ import os
 import re
 import tempfile
 import time
+import urllib.error
+import urllib.request
+import wave
 import zipfile
 from docx import Document
 import edge_tts
@@ -699,37 +702,241 @@ def _normalize_tts_text(text: str) -> str:
     return " ".join(normalized_lines).strip()
 
 
+def _get_secret_or_env(key_name: str) -> str:
+    try:
+        val = st.secrets.get(key_name, "")
+        if val:
+            return str(val).strip()
+    except Exception:
+        pass
+    return os.environ.get(key_name, "").strip()
+
+
+REGION_LABELS = {
+    "bac": "Miền Bắc",
+    "trung": "Miền Trung",
+    "nam": "Miền Nam",
+}
+
+
+def _generate_gemini_tts_wav(
+    text: str,
+    gender: str,
+    region: str,
+    rate: str,
+    api_keys: list[str],
+) -> tuple[bytes, str]:
+    if not api_keys:
+        raise RuntimeError("Chưa có Khóa API Gemini để tạo giọng đọc Gemini AI.")
+
+    region_prompt_map = {
+        "bac": "giọng tiếng Việt miền Bắc (Hà Nội) chuẩn mực, tự nhiên, rõ ràng",
+        "trung": "giọng tiếng Việt miền Trung (Huế) truyền cảm, tự nhiên, rõ ràng",
+        "nam": "giọng tiếng Việt miền Nam (Sài Gòn) ấm áp, tự nhiên, rõ ràng",
+    }
+    rate_prompt_map = {
+        "-20%": "tốc độ chậm rãi, rõ từng chữ",
+        "-10%": "tốc độ hơi chậm, dễ nghe",
+        "+0%": "tốc độ vừa phải, tự nhiên",
+        "+10%": "tốc độ hơi nhanh, mạch lạc",
+        "+20%": "tốc độ nhanh, dứt khoát",
+    }
+    voice_name = "Puck" if gender == "male" else "Kore"
+    styled_prompt = (
+        f"Hãy đọc nguyên văn đoạn thuyết minh sau bằng {region_prompt_map.get(region, region_prompt_map['bac'])}, "
+        f"với {rate_prompt_map.get(rate, 'tốc độ tự nhiên')}, không thêm bớt nội dung:\n{text}"
+    )
+
+    last_err = None
+    for api_key in api_keys:
+        try:
+            client = genai.Client(api_key=api_key)
+            response = client.models.generate_content(
+                model="gemini-2.5-flash-preview-tts",
+                contents=styled_prompt,
+                config=types.GenerateContentConfig(
+                    response_modalities=["AUDIO"],
+                    speech_config=types.SpeechConfig(
+                        voice_config=types.VoiceConfig(
+                            prebuilt_voice_config=types.PrebuiltVoiceConfig(
+                                voice_name=voice_name
+                            )
+                        )
+                    ),
+                ),
+            )
+            pcm_bytes = response.candidates[0].content.parts[0].inline_data.data
+            if pcm_bytes:
+                wav_buf = io.BytesIO()
+                with wave.open(wav_buf, "wb") as wf:
+                    wf.setnchannels(1)
+                    wf.setsampwidth(2)
+                    wf.setframerate(24000)
+                    wf.writeframes(pcm_bytes)
+                gender_lbl = "Nam" if gender == "male" else "Nữ"
+                return wav_buf.getvalue(), f"Gemini AI ({REGION_LABELS.get(region, 'Miền Bắc')} - {gender_lbl})"
+        except Exception as e:
+            last_err = e
+
+    raise RuntimeError(f"Không thể tạo giọng đọc bằng Gemini AI TTS: {last_err}")
+
+
+def _generate_fpt_tts_mp3(
+    text: str,
+    gender: str,
+    region: str,
+    rate: str,
+    api_key: str,
+) -> tuple[bytes, str]:
+    if not api_key.strip():
+        raise RuntimeError("Vui lòng nhập Khóa API FPT.AI ở thanh cấu hình bên trái.")
+
+    voice_map = {
+        ("bac", "female"): ("banmai", "Ban Mai"),
+        ("bac", "male"): ("leminh", "Lê Minh"),
+        ("trung", "female"): ("myan", "Mỹ An"),
+        ("trung", "male"): ("giahuy", "Gia Huy"),
+        ("nam", "female"): ("lannhi", "Lan Nhi"),
+        ("nam", "male"): ("minhquang", "Minh Quang"),
+    }
+    speed_map = {"-20%": "-2", "-10%": "-1", "+0%": "0", "+10%": "1", "+20%": "2"}
+    voice_code, voice_name = voice_map.get((region, gender), ("banmai", "Ban Mai"))
+
+    req = urllib.request.Request(
+        "https://api.fpt.ai/hmi/tts/v5",
+        data=text.encode("utf-8"),
+        headers={
+            "api-key": api_key.strip(),
+            "voice": voice_code,
+            "speed": speed_map.get(rate, "0"),
+            "format": "mp3",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"Lỗi FPT.AI TTS ({e.code}): {e.read().decode('utf-8', errors='ignore')}")
+    except Exception as e:
+        raise RuntimeError(f"Không thể kết nối FPT.AI TTS: {e}")
+
+    async_url = payload.get("async")
+    if not async_url:
+        raise RuntimeError(f"FPT.AI TTS không trả về tệp âm thanh: {payload.get('message', payload)}")
+
+    # FPT.AI tạo tệp bất đồng bộ, đợi tối đa ~15 giây để tải tệp MP3
+    for _ in range(15):
+        time.sleep(1.0)
+        try:
+            with urllib.request.urlopen(async_url, timeout=15) as audio_resp:
+                data = audio_resp.read()
+                if data and len(data) > 256:
+                    return data, f"FPT.AI ({voice_name} - {REGION_LABELS.get(region, '')})"
+        except Exception:
+            continue
+
+    raise RuntimeError("FPT.AI TTS xử lý quá thời gian chờ. Vui lòng thử lại.")
+
+
+def _generate_viettel_tts_mp3(
+    text: str,
+    gender: str,
+    region: str,
+    rate: str,
+    token: str,
+) -> tuple[bytes, str]:
+    if not token.strip():
+        raise RuntimeError("Vui lòng nhập Token Viettel AI ở thanh cấu hình bên trái.")
+
+    voice_map = {
+        ("bac", "female"): ("hn-quynhanh", "Quỳnh Anh"),
+        ("bac", "male"): ("hn-tienquan", "Tiến Quân"),
+        ("trung", "female"): ("hue-maingoc", "Mai Ngọc"),
+        ("trung", "male"): ("hue-baoquoc", "Bảo Quốc"),
+        ("nam", "female"): ("hcm-diemmy", "Diễm My"),
+        ("nam", "male"): ("hcm-minhquan", "Minh Quân"),
+    }
+    speed_map = {"-20%": 0.8, "-10%": 0.9, "+0%": 1.0, "+10%": 1.1, "+20%": 1.2}
+    voice_code, voice_name = voice_map.get((region, gender), ("hn-quynhanh", "Quỳnh Anh"))
+
+    body = json.dumps({
+        "text": text,
+        "voice": voice_code,
+        "speed": speed_map.get(rate, 1.0),
+        "tts_return_option": 3,
+        "without_filter": False,
+    }).encode("utf-8")
+
+    req = urllib.request.Request(
+        "https://viettelai.vn/tts/speech_synthesis",
+        data=body,
+        headers={
+            "Content-Type": "application/json",
+            "token": token.strip(),
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            data = resp.read()
+            if data and len(data) > 256:
+                return data, f"Viettel AI ({voice_name} - {REGION_LABELS.get(region, '')})"
+            raise RuntimeError("Viettel AI TTS trả về dữ liệu rỗng.")
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"Lỗi Viettel AI TTS ({e.code}): {e.read().decode('utf-8', errors='ignore')}")
+    except Exception as e:
+        raise RuntimeError(f"Không thể kết nối Viettel AI TTS: {e}")
+
+
 def generate_audio_bytes(
     text: str,
-    voice: str,
-    rate: str,
+    gender: str = "female",
+    region: str = "bac",
+    rate: str = "+0%",
     engine: str = "gtts",
-) -> tuple[bytes, str]:
+    gemini_keys: list[str] | None = None,
+    fpt_api_key: str = "",
+    viettel_token: str = "",
+) -> tuple[bytes, str, str]:
     clean_text = _normalize_tts_text(text)
     if not clean_text:
-        return b"", ""
+        return b"", "mp3", ""
+
+    if engine == "gemini_tts":
+        wav_bytes, label = _generate_gemini_tts_wav(clean_text, gender, region, rate, gemini_keys or [])
+        return wav_bytes, "wav", label
+
+    if engine == "fpt_tts":
+        mp3_bytes, label = _generate_fpt_tts_mp3(clean_text, gender, region, rate, fpt_api_key)
+        return mp3_bytes, "mp3", label
+
+    if engine == "viettel_tts":
+        mp3_bytes, label = _generate_viettel_tts_mp3(clean_text, gender, region, rate, viettel_token)
+        return mp3_bytes, "mp3", label
 
     with tempfile.NamedTemporaryFile(delete=False, suffix=".mp3") as tmp:
         tmp_path = tmp.name
 
     try:
         slow_flag = rate == "-20%"
-        is_male = voice == "vi-VN-NamMinhNeural"
+        is_male = gender == "male"
+        edge_voice = "vi-VN-NamMinhNeural" if is_male else "vi-VN-HoaiMyNeural"
 
         # Google TTS chỉ có giọng nữ; nếu người dùng chọn giọng Nam thì luôn dùng Edge-TTS NamMinhNeural để xuất đúng giọng
         if engine == "gtts" and not is_male:
             _save_gtts_with_retry(clean_text, slow_flag, tmp_path)
             with open(tmp_path, "rb") as f:
-                return f.read(), "Giọng Google (Nữ)"
+                return f.read(), "mp3", "Giọng Google (Nữ)"
 
         voice_label = "Giọng Microsoft (Nam Minh - Nam)" if is_male else "Giọng Microsoft (Hoài My - Nữ)"
         last_err = None
         for attempt in range(3):
             try:
-                _run_async(_edge_tts_attempt(clean_text, voice, rate, tmp_path))
+                _run_async(_edge_tts_attempt(clean_text, edge_voice, rate, tmp_path))
                 if os.path.exists(tmp_path) and os.path.getsize(tmp_path) > 0:
                     with open(tmp_path, "rb") as f:
-                        return f.read(), voice_label
+                        return f.read(), "mp3", voice_label
             except Exception as e:
                 last_err = e
                 time.sleep(1.0 * (attempt + 1))
@@ -738,7 +945,7 @@ def generate_audio_bytes(
             try:
                 _save_gtts_with_retry(clean_text, slow_flag, tmp_path)
                 with open(tmp_path, "rb") as f:
-                    return f.read(), "Giọng Google (Nữ - dự phòng)"
+                    return f.read(), "mp3", "Giọng Google (Nữ - dự phòng)"
             except Exception as gtts_err:
                 raise RuntimeError(
                     f"Không thể tạo âm thanh (Giọng Microsoft: {last_err}; {gtts_err})"
@@ -1194,24 +1401,61 @@ with st.sidebar:
     tts_engine = st.selectbox(
         "Bộ tạo giọng đọc AI",
         options=[
-            ("Giọng đọc Google tiếng Việt (Liền mạch, ổn định nhất)", "gtts"),
-            ("Tự động (Ưu tiên giọng Microsoft, lỗi chuyển Google)", "edge_auto"),
-            ("Chỉ dùng giọng đọc Microsoft", "edge_only"),
+            ("Google tiếng Việt (Miễn phí, liền mạch)", "gtts"),
+            ("Tự động (Ưu tiên Microsoft, lỗi chuyển Google)", "edge_auto"),
+            ("Microsoft Edge (Giọng đọc tự nhiên)", "edge_only"),
+            ("Gemini AI TTS (Hỗ trợ giọng Bắc / Trung / Nam)", "gemini_tts"),
+            ("FPT.AI TTS (Giọng Bắc / Trung / Nam bản địa)", "fpt_tts"),
+            ("Viettel AI TTS (Giọng Bắc / Trung / Nam bản địa)", "viettel_tts"),
         ],
         format_func=lambda x: x[0],
     )[1]
 
-    voice_option = st.selectbox(
-        "Giọng đọc (Nam / Nữ)",
-        options=[
-            ("Nữ (Hoài My / Google)", "vi-VN-HoaiMyNeural"),
-            ("Nam (Nam Minh)", "vi-VN-NamMinhNeural"),
-        ],
-        format_func=lambda x: x[0],
-    )[1]
+    v_col1, v_col2 = st.columns(2)
+    with v_col1:
+        voice_region = st.selectbox(
+            "Vùng miền",
+            options=[
+                ("Miền Bắc", "bac"),
+                ("Miền Trung", "trung"),
+                ("Miền Nam", "nam"),
+            ],
+            format_func=lambda x: x[0],
+        )[1]
+    with v_col2:
+        voice_gender = st.selectbox(
+            "Giới tính",
+            options=[
+                ("Nữ", "female"),
+                ("Nam", "male"),
+            ],
+            format_func=lambda x: x[0],
+        )[1]
 
-    if tts_engine == "gtts" and voice_option == "vi-VN-NamMinhNeural":
-        st.caption("Giọng đọc Google chỉ có giọng Nữ, hệ thống sẽ tự dùng giọng Nam Minh để xuất đúng giọng Nam.")
+    fpt_api_key = _get_secret_or_env("FPT_TTS_API_KEY")
+    viettel_token = _get_secret_or_env("VIETTEL_TTS_TOKEN")
+
+    if tts_engine == "fpt_tts":
+        user_fpt_key = st.text_input(
+            "Khóa API FPT.AI" + (" (Tùy chọn)" if fpt_api_key else ""),
+            type="password",
+            placeholder="Nhập khóa API FPT.AI...",
+        ).strip()
+        if user_fpt_key:
+            fpt_api_key = user_fpt_key
+    elif tts_engine == "viettel_tts":
+        user_viettel_token = st.text_input(
+            "Token Viettel AI" + (" (Tùy chọn)" if viettel_token else ""),
+            type="password",
+            placeholder="Nhập Token Viettel AI...",
+        ).strip()
+        if user_viettel_token:
+            viettel_token = user_viettel_token
+    elif tts_engine in ("gtts", "edge_auto", "edge_only"):
+        if voice_region in ("trung", "nam"):
+            st.caption("Để có giọng Miền Trung hoặc Miền Nam chuẩn vùng miền, hãy chọn **Gemini AI TTS**, **FPT.AI TTS** hoặc **Viettel AI TTS**.")
+        elif tts_engine == "gtts" and voice_gender == "male":
+            st.caption("Giọng đọc Google chỉ có giọng Nữ, hệ thống sẽ tự dùng giọng Nam Minh để xuất đúng giọng Nam.")
 
     speech_rate = st.select_slider(
         "Tốc độ đọc",
@@ -1219,7 +1463,7 @@ with st.sidebar:
         value="+0%",
     )
 
-    current_tts_config = (tts_engine, voice_option, speech_rate)
+    current_tts_config = (tts_engine, voice_gender, voice_region, speech_rate)
     if "last_tts_config" not in st.session_state:
         st.session_state.last_tts_config = current_tts_config
     elif st.session_state.last_tts_config != current_tts_config:
@@ -1376,11 +1620,20 @@ if uploaded_pdf is not None:
                     if txt:
                         a_stat.text(f"Đang tạo giọng đọc trang {i + 1}/{total_p}...")
                         try:
-                            aud_bytes, used_eng = generate_audio_bytes(txt, voice_option, speech_rate, engine=tts_engine)
+                            aud_bytes, aud_ext, used_eng = generate_audio_bytes(
+                                txt,
+                                gender=voice_gender,
+                                region=voice_region,
+                                rate=speech_rate,
+                                engine=tts_engine,
+                                gemini_keys=build_hybrid_api_keys(user_api_key),
+                                fpt_api_key=fpt_api_key,
+                                viettel_token=viettel_token,
+                            )
                             if aud_bytes:
                                 st.session_state.slide_audios[i] = {
                                     "bytes": aud_bytes,
-                                    "ext": "mp3",
+                                    "ext": aud_ext,
                                     "source": f"AI ({used_eng})",
                                 }
                                 created_c += 1
@@ -1415,13 +1668,20 @@ if uploaded_pdf is not None:
                             if txt:
                                 try:
                                     with st.spinner("Đang tạo file âm thanh..."):
-                                        aud_bytes, used_engine = generate_audio_bytes(
-                                            txt, voice_option, speech_rate, engine=tts_engine
+                                        aud_bytes, aud_ext, used_engine = generate_audio_bytes(
+                                            txt,
+                                            gender=voice_gender,
+                                            region=voice_region,
+                                            rate=speech_rate,
+                                            engine=tts_engine,
+                                            gemini_keys=build_hybrid_api_keys(user_api_key),
+                                            fpt_api_key=fpt_api_key,
+                                            viettel_token=viettel_token,
                                         )
                                         if aud_bytes:
                                             st.session_state.slide_audios[idx] = {
                                                 "bytes": aud_bytes,
-                                                "ext": "mp3",
+                                                "ext": aud_ext,
                                                 "source": f"AI ({used_engine})",
                                             }
                                     st.rerun()
@@ -1550,18 +1810,22 @@ if uploaded_pdf is not None:
                     asset_files.append(audio_rel)
                 elif note_txt:
                     try:
-                        aud_bytes, used_eng = generate_audio_bytes(
+                        aud_bytes, aud_ext, used_eng = generate_audio_bytes(
                             note_txt,
-                            voice_option,
-                            speech_rate,
+                            gender=voice_gender,
+                            region=voice_region,
+                            rate=speech_rate,
                             engine=tts_engine,
+                            gemini_keys=build_hybrid_api_keys(user_api_key),
+                            fpt_api_key=fpt_api_key,
+                            viettel_token=viettel_token,
                         )
                         if aud_bytes:
-                            audio_rel = f"assets/audio_{idx + 1}.mp3"
+                            audio_rel = f"assets/audio_{idx + 1}.{aud_ext}"
                             with open(os.path.join(tmp_dir, audio_rel), "wb") as f:
                                 f.write(aud_bytes)
                             asset_files.append(audio_rel)
-                            if voice_option == "vi-VN-NamMinhNeural" and "Google" in used_eng:
+                            if voice_gender == "male" and "Google" in used_eng:
                                 export_fallback_warnings.append(f"Trang {idx + 1}: Không tạo được giọng Nam nên đã chuyển sang {used_eng}.")
                     except Exception as e:
                         export_audio_errors.append(f"Trang {idx + 1}: {e}")
