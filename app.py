@@ -1,5 +1,5 @@
 import asyncio
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import hashlib
 import io
 import json
@@ -382,6 +382,11 @@ def get_shared_ai_cache() -> dict:
     return {}
 
 
+@st.cache_resource
+def get_genai_client(api_key: str) -> genai.Client:
+    return genai.Client(api_key=api_key)
+
+
 def _cache_set(cache: dict, key: str, value, max_entries: int = 100):
     if len(cache) >= max_entries and key not in cache:
         oldest_key = next(iter(cache))
@@ -449,7 +454,6 @@ def call_gemini_with_fallback(
         if candidate not in models_chain:
             models_chain.append(candidate)
 
-    clients = {k: genai.Client(api_key=k) for k in api_keys}
     invalid_keys = set()
     last_error = None
     multi_key = len(api_keys) > 1
@@ -458,7 +462,7 @@ def call_gemini_with_fallback(
         for k_idx, api_key in enumerate(api_keys):
             if api_key in invalid_keys:
                 continue
-            client = clients[api_key]
+            client = get_genai_client(api_key)
             max_attempts = 1 if multi_key else 2
 
             for attempt in range(max_attempts):
@@ -604,9 +608,6 @@ DANH SÁCH CÁC SLIDE CẦN BIÊN SOẠN:
                 narr = str(item.get("narration", item.get("text", item.get("content", "")))).strip()
                 if 0 <= s_num < total_slides and narr:
                     results[s_num] = narr
-
-        if end_idx < total_slides:
-            time.sleep(0.3)
 
     if any(r.strip() for r in results):
         _cache_set(cache, cache_key, {"results": list(results), "used_models": list(used_models)})
@@ -837,6 +838,48 @@ def generate_audio_bytes(
                 os.remove(tmp_path)
             except OSError:
                 pass
+
+
+def generate_audio_batch(
+    items: list[tuple[int, str]],
+    voice_profile: str,
+    rate: str,
+    engine: str,
+    max_workers: int = 4,
+    progress_callback=None,
+) -> tuple[dict[int, tuple[bytes, str, str]], list[str]]:
+    if not items:
+        return {}, []
+
+    results = {}
+    errors = []
+    total = len(items)
+    done_count = 0
+
+    with ThreadPoolExecutor(max_workers=min(max_workers, total)) as executor:
+        future_map = {
+            executor.submit(
+                generate_audio_bytes,
+                txt,
+                voice_profile=voice_profile,
+                rate=rate,
+                engine=engine,
+            ): idx
+            for idx, txt in items
+        }
+        for fut in as_completed(future_map):
+            idx = future_map[fut]
+            try:
+                aud_bytes, aud_ext, used_eng = fut.result()
+                if aud_bytes:
+                    results[idx] = (aud_bytes, aud_ext, used_eng)
+            except Exception as e:
+                errors.append(f"Trang {idx + 1}: {e}")
+            done_count += 1
+            if progress_callback:
+                progress_callback(done_count, total, idx)
+
+    return results, errors
 
 
 def build_imsmanifest(title: str, asset_files: list[str]) -> str:
@@ -1353,6 +1396,9 @@ if uploaded_refs:
     if empty_files:
         bad_names = ", ".join([s["name"] for s in empty_files])
         st.warning(f"⚠️ Không trích xuất được chữ từ tệp: **{bad_names}** (có thể là tệp PDF dạng ảnh quét chưa nhận dạng chữ nên AI không đọc được nội dung bên trong).")
+else:
+    for k in ("ref_sig", "ref_combined_cache", "ref_stats"):
+        st.session_state.pop(k, None)
 
 if uploaded_pdf is None:
     if "pdf_name" in st.session_state:
@@ -1364,7 +1410,6 @@ if uploaded_pdf is None:
                 st.session_state.pop(k, None)
 
 if uploaded_pdf is not None:
-    pdf_bytes = uploaded_pdf.read()
     is_new_pdf = (
         "pdf_name" not in st.session_state
         or st.session_state.pdf_name != uploaded_pdf.name
@@ -1372,6 +1417,7 @@ if uploaded_pdf is not None:
     )
 
     if is_new_pdf or st.session_state.get("pdf_dpi") != img_dpi:
+        pdf_bytes = uploaded_pdf.read()
         doc = fitz.open(stream=pdf_bytes, filetype="pdf")
         pages_img = []
         pages_text = []
@@ -1467,42 +1513,40 @@ if uploaded_pdf is not None:
         batch_a1, _ = st.columns([1.8, 2.2])
         with batch_a1:
             if st.button("🔊 Tạo sẵn âm thanh AI cho tất cả các trang có lời thoại"):
-                a_prog = st.progress(0)
-                a_stat = st.empty()
-                total_p = len(pages_img)
-                created_c = 0
-                failed_slides = []
-                for i in range(total_p):
-                    txt = st.session_state.get(f"note_{i}", "").strip()
-                    if txt:
-                        a_stat.text(f"Đang tạo giọng đọc trang {i + 1}/{total_p}...")
-                        try:
-                            aud_bytes, aud_ext, used_eng = generate_audio_bytes(
-                                txt,
-                                voice_profile=voice_profile,
-                                rate=speech_rate,
-                                engine=tts_engine,
-                            )
-                            if aud_bytes:
-                                st.session_state.slide_audios[i] = {
-                                    "bytes": aud_bytes,
-                                    "ext": aud_ext,
-                                    "source": f"AI ({used_eng})",
-                                }
-                                created_c += 1
-                        except Exception as e:
-                            failed_slides.append(f"Trang {i + 1}: {e}")
-                        time.sleep(0.2)
-                    a_prog.progress((i + 1) / total_p)
-                if failed_slides:
-                    a_stat.warning(f"⚠️ Đã tạo {created_c} file âm thanh, nhưng có {len(failed_slides)} trang bị lỗi.")
-                    st.error("Chi tiết lỗi tạo âm thanh:\n- " + "\n- ".join(failed_slides))
+                items_to_gen = [
+                    (i, st.session_state.get(f"note_{i}", "").strip())
+                    for i in range(len(pages_img))
+                    if st.session_state.get(f"note_{i}", "").strip()
+                ]
+                if not items_to_gen:
+                    st.warning("Chưa có trang nào có lời thoại.")
                 else:
-                    a_stat.success(f"✅ Đã tạo xong {created_c} file âm thanh!")
+                    a_prog = st.progress(0)
+                    a_stat = st.empty()
+                    a_stat.text(f"Đang tạo song song âm thanh cho {len(items_to_gen)} trang...")
+                    audio_map, failed_slides = generate_audio_batch(
+                        items_to_gen,
+                        voice_profile=voice_profile,
+                        rate=speech_rate,
+                        engine=tts_engine,
+                        progress_callback=lambda done, tot, idx: (
+                            a_prog.progress(done / tot),
+                            a_stat.text(f"Đã tạo {done}/{tot} tệp âm thanh (trang {idx + 1})..."),
+                        ),
+                    )
+                    for idx_done, (aud_bytes, aud_ext, used_eng) in audio_map.items():
+                        st.session_state.slide_audios[idx_done] = {
+                            "bytes": aud_bytes,
+                            "ext": aud_ext,
+                            "source": f"AI ({used_eng})",
+                        }
+                    if failed_slides:
+                        a_stat.warning(f"⚠️ Đã tạo {len(audio_map)} tệp âm thanh, nhưng có {len(failed_slides)} trang bị lỗi.")
+                        st.error("Chi tiết lỗi tạo âm thanh:\n- " + "\n- ".join(failed_slides))
+                    else:
+                        a_stat.success(f"✅ Đã tạo xong {len(audio_map)} tệp âm thanh!")
 
         for idx, img_bytes in enumerate(pages_img):
-            if f"note_{idx}" not in st.session_state:
-                st.session_state[f"note_{idx}"] = ""
             with st.container(border=True):
                 c1, c2 = st.columns([1, 2])
                 with c1:
@@ -1640,6 +1684,24 @@ if uploaded_pdf is not None:
             export_fallback_warnings = []
             total = len(pages_img)
 
+            # Tạo song song các trang chưa có sẵn âm thanh trước khi đóng gói
+            missing_audio_items = [
+                (idx, st.session_state.get(f"note_{idx}", "").strip())
+                for idx in range(total)
+                if not (st.session_state.slide_audios.get(idx) and st.session_state.slide_audios[idx].get("bytes"))
+                and st.session_state.get(f"note_{idx}", "").strip()
+            ]
+            generated_audio_map = {}
+            if missing_audio_items:
+                status_text.text(f"Đang tạo song song âm thanh cho {len(missing_audio_items)} trang...")
+                generated_audio_map, export_audio_errors = generate_audio_batch(
+                    missing_audio_items,
+                    voice_profile=voice_profile,
+                    rate=speech_rate,
+                    engine=tts_engine,
+                    progress_callback=lambda done, tot, idx: progress_bar.progress(0.5 * (done / tot)),
+                )
+
             for idx, img_bytes in enumerate(pages_img):
                 status_text.text(f"Đang đóng gói trang {idx + 1}/{total}...")
                 img_rel = f"assets/slide_{idx + 1}.png"
@@ -1657,27 +1719,17 @@ if uploaded_pdf is not None:
                     with open(os.path.join(tmp_dir, audio_rel), "wb") as f:
                         f.write(saved_aud["bytes"])
                     asset_files.append(audio_rel)
-                elif note_txt:
-                    try:
-                        aud_bytes, aud_ext, used_eng = generate_audio_bytes(
-                            note_txt,
-                            voice_profile=voice_profile,
-                            rate=speech_rate,
-                            engine=tts_engine,
-                        )
-                        if aud_bytes:
-                            audio_rel = f"assets/audio_{idx + 1}.{aud_ext}"
-                            with open(os.path.join(tmp_dir, audio_rel), "wb") as f:
-                                f.write(aud_bytes)
-                            asset_files.append(audio_rel)
-                            if voice_profile.startswith("male_") and "Google" in used_eng:
-                                export_fallback_warnings.append(f"Trang {idx + 1}: Không tạo được giọng Nam nên đã chuyển sang {used_eng}.")
-                    except Exception as e:
-                        export_audio_errors.append(f"Trang {idx + 1}: {e}")
-                    time.sleep(0.25)
+                elif idx in generated_audio_map:
+                    aud_bytes, aud_ext, used_eng = generated_audio_map[idx]
+                    audio_rel = f"assets/audio_{idx + 1}.{aud_ext}"
+                    with open(os.path.join(tmp_dir, audio_rel), "wb") as f:
+                        f.write(aud_bytes)
+                    asset_files.append(audio_rel)
+                    if voice_profile.startswith("male_") and "Google" in used_eng:
+                        export_fallback_warnings.append(f"Trang {idx + 1}: Không tạo được giọng Nam nên đã chuyển sang {used_eng}.")
 
                 slides_meta.append({"image": img_rel, "audio": audio_rel, "note": note_txt})
-                progress_bar.progress((idx + 1) / total)
+                progress_bar.progress(0.5 + 0.5 * ((idx + 1) / total) if missing_audio_items else (idx + 1) / total)
 
             status_text.text("Đang tạo gói SCORM 2004...")
             html_code = build_player_html(
