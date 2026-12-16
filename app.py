@@ -251,13 +251,16 @@ def extract_reference_details(uploaded_files) -> tuple[str, list[dict]]:
     return combined[:200000], file_stats
 
 
-def select_relevant_ref_for_batch(ref_text: str, slides_payload: list[dict], max_chars: int = 60000) -> str:
-    if not ref_text.strip():
-        return ""
-    if len(ref_text) <= max_chars:
-        return ref_text
+_VI_STOPWORDS = {
+    "và", "của", "là", "các", "những", "trong", "cho", "với", "được", "một",
+    "này", "khi", "để", "từ", "trên", "về", "có", "không", "như", "theo",
+    "tại", "bằng", "hoặc", "nếu", "thì", "mà", "đã", "đang", "sẽ", "cũng",
+    "rất", "nhiều", "hơn", "nhất", "giữa", "sau", "trước", "vào", "ra", "lại",
+    "qua", "bài", "chương", "phần", "mục", "slide", "trang", "hình", "bảng",
+}
 
-    # Gom các dòng thành từng khối ngữ nghĩa (~700 ký tự) để giữ trọn đoạn giải thích và ví dụ đi kèm từ khóa
+
+def _build_ref_chunks(ref_text: str, chunk_size: int = 650) -> list[dict]:
     raw_lines = [ln.strip() for ln in ref_text.splitlines() if ln.strip()]
     chunks = []
     buf = []
@@ -265,41 +268,98 @@ def select_relevant_ref_for_batch(ref_text: str, slides_payload: list[dict], max
     for ln in raw_lines:
         buf.append(ln)
         buf_len += len(ln) + 1
-        if buf_len >= 700:
-            chunks.append("\n".join(buf))
+        if buf_len >= chunk_size:
+            txt = "\n".join(buf)
+            tokens = [w.lower() for w in re.findall(r"\w{2,}", txt) if w.lower() not in _VI_STOPWORDS]
+            bigrams = {f"{tokens[i]} {tokens[i + 1]}" for i in range(len(tokens) - 1)}
+            chunks.append({"text": txt, "words": set(tokens), "bigrams": bigrams})
             buf = []
             buf_len = 0
     if buf:
-        chunks.append("\n".join(buf))
+        txt = "\n".join(buf)
+        tokens = [w.lower() for w in re.findall(r"\w{2,}", txt) if w.lower() not in _VI_STOPWORDS]
+        bigrams = {f"{tokens[i]} {tokens[i + 1]}" for i in range(len(tokens) - 1)}
+        chunks.append({"text": txt, "words": set(tokens), "bigrams": bigrams})
+    return chunks
 
-    batch_words = set(
-        w.lower()
-        for item in slides_payload
-        for w in re.findall(r"\w{2,}", item["slide_content"])
-    )
 
-    scores = []
-    for idx, ch in enumerate(chunks):
-        c_words = set(w.lower() for w in re.findall(r"\w{2,}", ch))
-        scores.append(len(batch_words & c_words))
+def _search_ref_for_slide(slide_text: str, ref_chunks: list[dict], max_chars: int = 3800) -> str:
+    if not ref_chunks or not slide_text.strip():
+        return ""
+    tokens = [w.lower() for w in re.findall(r"\w{2,}", slide_text) if w.lower() not in _VI_STOPWORDS]
+    if not tokens:
+        return ""
+    s_words = set(tokens)
+    s_bigrams = {f"{tokens[i]} {tokens[i + 1]}" for i in range(len(tokens) - 1)}
 
-    # Cộng thêm điểm lân cận để giữ nguyên mạch nội dung trước/sau đoạn khớp từ khóa
+    raw_scores = []
+    for ch in ref_chunks:
+        w_hits = len(s_words & ch["words"])
+        b_hits = len(s_bigrams & ch["bigrams"])
+        raw_scores.append(w_hits + 3.0 * b_hits)
+
     ranked = []
-    for idx, ch in enumerate(chunks):
-        neighbor_boost = (scores[idx - 1] if idx > 0 else 0) * 0.4 + (scores[idx + 1] if idx + 1 < len(chunks) else 0) * 0.4
-        ranked.append((scores[idx] + neighbor_boost, idx, ch))
+    for idx, sc in enumerate(raw_scores):
+        neighbor = (raw_scores[idx - 1] if idx > 0 else 0) * 0.35 + (raw_scores[idx + 1] if idx + 1 < len(raw_scores) else 0) * 0.35
+        total_sc = sc + neighbor
+        if total_sc > 0:
+            ranked.append((total_sc, idx))
+
+    if not ranked:
+        return ""
 
     ranked.sort(key=lambda x: (-x[0], x[1]))
     selected = []
     total_len = 0
-    for _, idx, ch in ranked:
-        if total_len + len(ch) + 2 > max_chars:
+    for _, idx in ranked:
+        txt = ref_chunks[idx]["text"]
+        if total_len + len(txt) + 2 > max_chars:
             continue
-        selected.append((idx, ch))
-        total_len += len(ch) + 2
+        selected.append((idx, txt))
+        total_len += len(txt) + 2
+        if len(selected) >= 5:
+            break
 
     selected.sort(key=lambda x: x[0])
-    return "\n\n".join(ch for _, ch in selected)
+    return "\n\n".join(txt for _, txt in selected)
+
+
+def select_relevant_ref_for_batch(ref_text: str, slides_payload: list[dict], ref_chunks: list[dict] | None = None, max_chars: int = 55000) -> str:
+    if not ref_text.strip():
+        return ""
+    if len(ref_text) <= max_chars:
+        return ref_text
+
+    chunks = ref_chunks if ref_chunks is not None else _build_ref_chunks(ref_text)
+    batch_tokens = [
+        w.lower()
+        for item in slides_payload
+        for w in re.findall(r"\w{2,}", item["slide_content"])
+        if w.lower() not in _VI_STOPWORDS
+    ]
+    batch_words = set(batch_tokens)
+    batch_bigrams = {f"{batch_tokens[i]} {batch_tokens[i + 1]}" for i in range(len(batch_tokens) - 1)}
+
+    scores = []
+    for ch in chunks:
+        scores.append(len(batch_words & ch["words"]) + 3.0 * len(batch_bigrams & ch["bigrams"]))
+
+    ranked = []
+    for idx, ch in enumerate(chunks):
+        neighbor_boost = (scores[idx - 1] if idx > 0 else 0) * 0.4 + (scores[idx + 1] if idx + 1 < len(chunks) else 0) * 0.4
+        ranked.append((scores[idx] + neighbor_boost, idx, ch["text"]))
+
+    ranked.sort(key=lambda x: (-x[0], x[1]))
+    selected = []
+    total_len = 0
+    for _, idx, ch_txt in ranked:
+        if total_len + len(ch_txt) + 2 > max_chars:
+            continue
+        selected.append((idx, ch_txt))
+        total_len += len(ch_txt) + 2
+
+    selected.sort(key=lambda x: x[0])
+    return "\n\n".join(txt for _, txt in selected)
 
 
 def _clean_json_text(raw_text: str) -> str:
@@ -451,7 +511,7 @@ def generate_ai_narrations(
     progress_callback=None,
 ) -> tuple[list[str], set[str]]:
     cache = get_shared_ai_cache()
-    cache_key = "narr_" + _make_content_hash(slide_texts, ref_text[:50000], style_instruction, add_intro_outro)
+    cache_key = "narr_" + _make_content_hash(slide_texts, ref_text, style_instruction, add_intro_outro)
     cached = cache.get(cache_key)
     if cached:
         if progress_callback:
@@ -462,6 +522,7 @@ def generate_ai_narrations(
     results = [""] * total_slides
     used_models = set()
     batch_size = 10
+    ref_chunks = _build_ref_chunks(ref_text) if ref_text.strip() else []
 
     for start_idx in range(0, total_slides, batch_size):
         end_idx = min(start_idx + batch_size, total_slides)
@@ -474,23 +535,28 @@ def generate_ai_narrations(
         slides_payload = []
         for idx in range(start_idx, end_idx):
             raw_s = slide_texts[idx].strip()
-            slides_payload.append({
+            matched_ref = _search_ref_for_slide(raw_s, ref_chunks) if ref_chunks else ""
+            slide_entry = {
                 "slide_number": idx + 1,
                 "slide_content": raw_s if raw_s else "(Slide chỉ có hình ảnh/sơ đồ hoặc tiêu đề ngắn)",
-            })
+            }
+            if matched_ref:
+                slide_entry["matched_reference"] = matched_ref
+            slides_payload.append(slide_entry)
 
-        relevant_ref = select_relevant_ref_for_batch(ref_text, slides_payload, max_chars=60000)
+        relevant_ref = select_relevant_ref_for_batch(ref_text, slides_payload, ref_chunks=ref_chunks, max_chars=55000)
 
         if relevant_ref.strip():
-            ref_block = f"""NGUỒN TÀI LIỆU LIÊN QUAN CHÍNH THỨC (BẮT BUỘC KHAI THÁC TRIỆT ĐỂ):
+            ref_block = f"""NGUỒN TÀI LIỆU LIÊN QUAN CHÍNH THỨC (CƠ SỞ KHOA HỌC BẮT BUỘC):
 {relevant_ref}
 
-NHIỆM VỤ BIÊN SOẠN TỪ Ý CHÍNH SLIDE + TÀI LIỆU LIÊN QUAN (RẤT QUAN TRỌNG):
-- Nội dung trên mỗi slide chỉ là các ý chính / tiêu đề / gạch đầu dòng tóm tắt. Xem đây là KHUNG DÀN Ý bắt buộc phải phủ kín.
-- Với MỖI ý chính xuất hiện trên slide, hãy tra cứu trong NGUỒN TÀI LIỆU LIÊN QUAN ở trên để lấy đầy đủ: định nghĩa chuẩn xác, bản chất/nguyên lý, lập luận giải thích chi tiết, quy trình từng bước, số liệu và ví dụ minh họa cụ thể.
-- Kết hợp thành một bài thuyết minh hoàn chỉnh, sâu sắc, mạch lạc như giảng viên đang trực tiếp giảng bài trên lớp; tuyệt đối KHÔNG đọc vẹt lại vài chữ ngắn ngủi trên slide hay bỏ sót ý chính nào."""
+NHIỆM VỤ ĐỐI CHIẾU TỪNG SLIDE VỚI TÀI LIỆU LIÊN QUAN:
+- Mỗi phần tử trong danh sách slide có "slide_content" (ý chính trên bài giảng) và có thể kèm "matched_reference" (các đoạn trích khớp trực tiếp từ tài liệu liên quan cho riêng slide đó).
+- Hãy dựa vào từng ý chính trên "slide_content", tra cứu kỹ trong "matched_reference" và NGUỒN TÀI LIỆU LIÊN QUAN để biên soạn bản thuyết minh đầy đủ kiến thức, chính xác về mặt khoa học.
+- Bắt buộc làm rõ: khái niệm/định nghĩa chuẩn, bản chất khoa học, cơ chế/nguyên lý hoạt động, điều kiện áp dụng, quy trình các bước, số liệu và ví dụ thực tế có trong tài liệu (nếu có).
+- Tuyệt đối KHÔNG chỉ đọc lại vài gạch đầu dòng trên slide và KHÔNG suy diễn sai lệch kiến thức so với tài liệu đã cung cấp."""
         else:
-            ref_block = "Không có tài liệu liên quan đính kèm. Hãy xem các ý trên slide là khung dàn ý chính, từ đó diễn giải đầy đủ, rõ ràng, có ví dụ minh họa phù hợp để người học hiểu trọn vẹn."
+            ref_block = "Không có tài liệu liên quan đính kèm. Hãy xem nội dung từng slide là khung dàn ý chính, từ đó giảng giải đầy đủ, chuẩn xác về mặt khoa học và dễ hiểu."
 
         intro_outro_rule = ""
         if add_intro_outro:
@@ -499,7 +565,7 @@ NHIỆM VỤ BIÊN SOẠN TỪ Ý CHÍNH SLIDE + TÀI LIỆU LIÊN QUAN (RẤT Q
             if end_idx == total_slides:
                 intro_outro_rule += f"- Riêng Slide {total_slides}: tóm tắt thông điệp cốt lõi toàn bài và gửi lời cảm ơn người học đã theo dõi.\n"
 
-        prompt = f"""Bạn là giảng viên chuyên ngành đang biên soạn bản thuyết minh hoàn chỉnh (kịch bản đọc audio) cho bài giảng điện tử E-Learning gồm {total_slides} slide.
+        prompt = f"""Bạn là giảng viên chuyên ngành đang biên soạn bản thuyết minh khoa học, đầy đủ kiến thức (kịch bản đọc audio) cho bài giảng điện tử E-Learning gồm {total_slides} slide.
 
 {ref_block}
 
@@ -507,8 +573,8 @@ YÊU CẦU PHONG CÁCH GIẢNG:
 {style_instruction}
 
 QUY TẮC BẮT BUỘC:
-1. Viết bằng tiếng Việt tự nhiên, mạch lạc, văn nói sư phạm trôi chảy, chuyển ý mượt mà giữa các slide (tránh lặp lại máy móc câu mở đầu giống nhau ở mọi slide).
-2. Không dùng ký tự đặc biệt (*, #, -, •) hay định dạng markdown. Viết thành câu văn hoàn chỉnh có dấu chấm, dấu phẩy ngắt nghỉ rõ ràng để đọc thành giọng nói (TTS) tự nhiên.
+1. Viết bằng tiếng Việt chuẩn mực, văn nói sư phạm mạch lạc, giữ đúng thuật ngữ khoa học (nếu có công thức/ký hiệu thì diễn đạt thành lời tự nhiên để phần mềm đọc âm thanh dễ nghe).
+2. Không dùng ký tự đặc biệt (*, #, -, •) hay định dạng markdown. Viết thành câu văn hoàn chỉnh có dấu chấm, dấu phẩy ngắt nghỉ rõ ràng.
 {intro_outro_rule}3. Trả về KẾT QUẢ DUY NHẤT là một mảng JSON hợp lệ gồm các object có 2 trường: "slide_number" (số nguyên) và "narration" (chuỗi lời thuyết minh).
 
 DANH SÁCH CÁC SLIDE CẦN BIÊN SOẠN:
@@ -518,7 +584,7 @@ DANH SÁCH CÁC SLIDE CẦN BIÊN SOẠN:
         raw_json, actual_model = call_gemini_with_fallback(
             api_keys=api_keys,
             prompt=prompt,
-            temperature=0.45,
+            temperature=0.3,
             status_callback=lambda msg: progress_callback(start_idx / total_slides, msg) if progress_callback else None,
         )
         used_models.add(actual_model)
