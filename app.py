@@ -1064,6 +1064,9 @@ def build_player_html(
       if (!hasQuiz && maxVisited === slides.length - 1) {{
         scormAPI.SetValue("cmi.completion_status", "completed");
         scormAPI.SetValue("cmi.success_status", "passed");
+        scormAPI.SetValue("cmi.score.min", "0");
+        scormAPI.SetValue("cmi.score.max", "10");
+        scormAPI.SetValue("cmi.score.raw", "10");
         scormAPI.SetValue("cmi.score.scaled", "1");
       }}
       scormAPI.Commit("");
@@ -1180,19 +1183,21 @@ def build_player_html(
         if (quizAnswers[idx] === q.answer) correct++;
       }});
 
+      const score10 = Number(((correct * 10) / quizzes.length).toFixed(2));
+      const pass10 = Number(((passPercent / 100) * 10).toFixed(2));
       const percent = Math.round((correct / quizzes.length) * 100);
-      const scaled = (correct / quizzes.length).toFixed(2);
+      const scaled = (correct / quizzes.length).toFixed(4);
       const passed = percent >= passPercent;
 
       const resultDiv = document.getElementById("quizResult");
       resultDiv.style.display = "block";
       resultDiv.style.background = passed ? "#14532d" : "#7f1d1d";
-      resultDiv.textContent = `Kết quả: Đúng ${{correct}}/${{quizzes.length}} câu (${{percent}}%) - ${{passed ? "ĐẠT" : "CHƯA ĐẠT (Yêu cầu " + passPercent + "%)"}}. Bài SCORM sẽ tự động đóng sau 3 giây...`;
+      resultDiv.textContent = `Kết quả: Đúng ${{correct}}/${{quizzes.length}} câu — Điểm: ${{score10}}/10 (${{percent}}%) - ${{passed ? "ĐẠT" : "CHƯA ĐẠT (Yêu cầu " + pass10 + "/10)"}}. Bài SCORM sẽ tự động đóng sau 3 giây...`;
 
       if (scormAPI) {{
-        scormAPI.SetValue("cmi.score.raw", String(percent));
         scormAPI.SetValue("cmi.score.min", "0");
-        scormAPI.SetValue("cmi.score.max", "100");
+        scormAPI.SetValue("cmi.score.max", "10");
+        scormAPI.SetValue("cmi.score.raw", String(score10));
         scormAPI.SetValue("cmi.score.scaled", String(scaled));
         scormAPI.SetValue("cmi.completion_status", "completed");
         scormAPI.SetValue("cmi.success_status", passed ? "passed" : "failed");
