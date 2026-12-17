@@ -1061,13 +1061,20 @@ def build_player_html(
       scormAPI.SetValue("cmi.progress_measure", progress);
       scormAPI.SetValue("cmi.location", String(currentIndex));
 
-      if (!hasQuiz && maxVisited === slides.length - 1) {{
+      const lastSlideReady =
+        !hasQuiz &&
+        slides.length > 0 &&
+        maxVisited >= slides.length - 1 &&
+        (!requireAudioFinish || !slides[slides.length - 1].audio || completedAudioSlides.has(slides.length - 1));
+
+      if (lastSlideReady) {{
         scormAPI.SetValue("cmi.completion_status", "completed");
         scormAPI.SetValue("cmi.success_status", "passed");
         scormAPI.SetValue("cmi.score.min", "0");
         scormAPI.SetValue("cmi.score.max", "10");
         scormAPI.SetValue("cmi.score.raw", "10");
         scormAPI.SetValue("cmi.score.scaled", "1");
+        scormAPI.SetValue("cmi.exit", "normal");
       }}
       scormAPI.Commit("");
     }}
@@ -1110,6 +1117,7 @@ def build_player_html(
         nextBtn.disabled = false;
         nextBtn.textContent = "Trang sau →";
       }}
+      updateSlideProgress();
     }});
 
     function escapeHtml(str) {{
