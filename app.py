@@ -1,6 +1,7 @@
 import asyncio
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import hashlib
+import html
 import io
 import json
 import os
@@ -229,9 +230,13 @@ def extract_reference_details(uploaded_files) -> tuple[str, list[dict]]:
                             parts.append(r_txt)
                 text = "\n".join(parts)
             elif name_lower.endswith(".pdf"):
-                pdf_doc = fitz.open(stream=f.read(), filetype="pdf")
-                parts = [page.get_text("text").strip() for page in pdf_doc if page.get_text("text").strip()]
-                text = "\n".join(parts)
+                with fitz.open(stream=f.read(), filetype="pdf") as pdf_doc:
+                    parts = []
+                    for page in pdf_doc:
+                        p_txt = page.get_text("text").strip()
+                        if p_txt:
+                            parts.append(p_txt)
+                    text = "\n".join(parts)
         except Exception as e:
             err_msg = str(e)
 
@@ -257,6 +262,12 @@ _VI_STOPWORDS = {
 }
 
 
+def _tokenize_and_bigrams(text: str) -> tuple[list[str], set[str]]:
+    tokens = [w.lower() for w in re.findall(r"\w{2,}", text) if w.lower() not in _VI_STOPWORDS]
+    bigrams = {f"{tokens[i]} {tokens[i + 1]}" for i in range(len(tokens) - 1)}
+    return tokens, bigrams
+
+
 def _build_ref_chunks(ref_text: str, chunk_size: int = 650) -> list[dict]:
     raw_lines = [ln.strip() for ln in ref_text.splitlines() if ln.strip()]
     chunks = []
@@ -267,15 +278,13 @@ def _build_ref_chunks(ref_text: str, chunk_size: int = 650) -> list[dict]:
         buf_len += len(ln) + 1
         if buf_len >= chunk_size:
             txt = "\n".join(buf)
-            tokens = [w.lower() for w in re.findall(r"\w{2,}", txt) if w.lower() not in _VI_STOPWORDS]
-            bigrams = {f"{tokens[i]} {tokens[i + 1]}" for i in range(len(tokens) - 1)}
+            tokens, bigrams = _tokenize_and_bigrams(txt)
             chunks.append({"text": txt, "words": set(tokens), "bigrams": bigrams})
             buf = []
             buf_len = 0
     if buf:
         txt = "\n".join(buf)
-        tokens = [w.lower() for w in re.findall(r"\w{2,}", txt) if w.lower() not in _VI_STOPWORDS]
-        bigrams = {f"{tokens[i]} {tokens[i + 1]}" for i in range(len(tokens) - 1)}
+        tokens, bigrams = _tokenize_and_bigrams(txt)
         chunks.append({"text": txt, "words": set(tokens), "bigrams": bigrams})
     return chunks
 
@@ -283,17 +292,15 @@ def _build_ref_chunks(ref_text: str, chunk_size: int = 650) -> list[dict]:
 def _search_ref_for_slide(slide_text: str, ref_chunks: list[dict], max_chars: int = 3800) -> str:
     if not ref_chunks or not slide_text.strip():
         return ""
-    tokens = [w.lower() for w in re.findall(r"\w{2,}", slide_text) if w.lower() not in _VI_STOPWORDS]
+    tokens, s_bigrams = _tokenize_and_bigrams(slide_text)
     if not tokens:
         return ""
     s_words = set(tokens)
-    s_bigrams = {f"{tokens[i]} {tokens[i + 1]}" for i in range(len(tokens) - 1)}
 
-    raw_scores = []
-    for ch in ref_chunks:
-        w_hits = len(s_words & ch["words"])
-        b_hits = len(s_bigrams & ch["bigrams"])
-        raw_scores.append(w_hits + 3.0 * b_hits)
+    raw_scores = [
+        len(s_words & ch["words"]) + 3.0 * len(s_bigrams & ch["bigrams"])
+        for ch in ref_chunks
+    ]
 
     ranked = []
     for idx, sc in enumerate(raw_scores):
@@ -328,18 +335,17 @@ def select_relevant_ref_for_batch(ref_text: str, slides_payload: list[dict], ref
         return ref_text
 
     chunks = ref_chunks if ref_chunks is not None else _build_ref_chunks(ref_text)
-    batch_tokens = [
-        w.lower()
-        for item in slides_payload
-        for w in re.findall(r"\w{2,}", item["slide_content"])
-        if w.lower() not in _VI_STOPWORDS
-    ]
+    batch_tokens = []
+    for item in slides_payload:
+        t, _ = _tokenize_and_bigrams(item["slide_content"])
+        batch_tokens.extend(t)
     batch_words = set(batch_tokens)
     batch_bigrams = {f"{batch_tokens[i]} {batch_tokens[i + 1]}" for i in range(len(batch_tokens) - 1)}
 
-    scores = []
-    for ch in chunks:
-        scores.append(len(batch_words & ch["words"]) + 3.0 * len(batch_bigrams & ch["bigrams"]))
+    scores = [
+        len(batch_words & ch["words"]) + 3.0 * len(batch_bigrams & ch["bigrams"])
+        for ch in chunks
+    ]
 
     ranked = []
     for idx, ch in enumerate(chunks):
@@ -359,12 +365,16 @@ def select_relevant_ref_for_batch(ref_text: str, slides_payload: list[dict], ref
     return "\n\n".join(txt for _, txt in selected)
 
 
+def _sanitize_error_msg(err: Exception | str) -> str:
+    return re.sub(r"AIza[0-9A-Za-z\-_]{16,}", "AIza***", str(err))
+
+
 def _clean_json_text(raw_text: str) -> str:
     cleaned = raw_text.strip()
-    if cleaned.startswith("```"):
-        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
-        cleaned = re.sub(r"\s*```$", "", cleaned)
-    return cleaned.strip()
+    fence_match = re.search(r"```(?:json)?\s*([\s\S]*?)\s*```", cleaned)
+    if fence_match:
+        return fence_match.group(1).strip()
+    return cleaned
 
 
 FREE_GEMINI_MODELS = [
@@ -502,7 +512,7 @@ def call_gemini_with_fallback(
         if model_not_found:
             continue
 
-    raise RuntimeError(f"Không thể nhận phản hồi từ Gemini AI: {last_error}")
+    raise RuntimeError(f"Không thể nhận phản hồi từ Gemini AI: {_sanitize_error_msg(last_error)}")
 
 
 def _make_content_hash(*parts) -> str:
@@ -518,6 +528,9 @@ def generate_ai_narrations(
     add_intro_outro: bool = True,
     progress_callback=None,
 ) -> tuple[list[str], set[str]]:
+    if not slide_texts:
+        return [], set()
+
     cache = get_shared_ai_cache()
     cache_key = "narr_" + _make_content_hash(slide_texts, ref_text, style_instruction, add_intro_outro)
     cached = cache.get(cache_key)
@@ -667,18 +680,31 @@ Trả về một mảng JSON gồm {num_questions} phần tử, mỗi phần t�
     )
 
     data = json.loads(raw_json)
-    if isinstance(data, dict) and "questions" in data:
-        data = data["questions"]
+    if isinstance(data, dict):
+        list_val = next((v for v in data.values() if isinstance(v, list)), None)
+        data = list_val if list_val is not None else []
 
+    letter_map = {"A": 0, "B": 1, "C": 2, "D": 3}
     clean_quizzes = []
-    for q in data:
-        opts = q.get("options", [])
-        if len(opts) >= 4:
-            clean_quizzes.append({
-                "question": str(q.get("question", "")).strip(),
-                "options": [str(opts[i]).strip() for i in range(4)],
-                "answer": int(q.get("answer", 0)) % 4,
-            })
+    if isinstance(data, list):
+        for q in data:
+            if not isinstance(q, dict):
+                continue
+            opts = q.get("options", [])
+            if len(opts) >= 4:
+                raw_ans = q.get("answer", 0)
+                if isinstance(raw_ans, str) and raw_ans.strip().upper()[:1] in letter_map:
+                    ans_idx = letter_map[raw_ans.strip().upper()[:1]]
+                else:
+                    try:
+                        ans_idx = int(raw_ans) % 4
+                    except (TypeError, ValueError):
+                        ans_idx = 0
+                clean_quizzes.append({
+                    "question": str(q.get("question", "")).strip(),
+                    "options": [str(opts[i]).strip() for i in range(4)],
+                    "answer": ans_idx,
+                })
     if clean_quizzes:
         _cache_set(cache, cache_key, {"quizzes": [dict(q) for q in clean_quizzes], "model": actual_model})
     return clean_quizzes, actual_model
@@ -942,9 +968,9 @@ def build_player_html(
     pass_percent: int,
     require_audio_finish: bool = False,
 ) -> str:
-    slides_json = json.dumps(slides_meta, ensure_ascii=False)
-    quiz_json = json.dumps(quiz_data, ensure_ascii=False)
-    safe_title = title.replace("<", "&lt;").replace(">", "&gt;")
+    slides_json = json.dumps(slides_meta, ensure_ascii=False).replace("</", "<\\/")
+    quiz_json = json.dumps(quiz_data, ensure_ascii=False).replace("</", "<\\/")
+    safe_title = html.escape(title, quote=True)
     lock_flag = "true" if require_audio_finish else "false"
 
     return f"""<!DOCTYPE html>
@@ -1422,14 +1448,18 @@ else:
     for k in ("ref_sig", "ref_combined_cache", "ref_stats"):
         st.session_state.pop(k, None)
 
+def _clear_quiz_widget_state():
+    for k in list(st.session_state.keys()):
+        if k.startswith(("q_text_", "q_ans_")) or re.match(r"^q_\d+_opt_\d+$", k):
+            st.session_state.pop(k, None)
+
+
 if uploaded_pdf is None:
     if "pdf_name" in st.session_state:
         st.session_state.pop("pdf_name", None)
         st.session_state.pop("pdf_size", None)
         st.session_state.quizzes = []
-        for k in list(st.session_state.keys()):
-            if k.startswith(("q_text_", "q_ans_")) or re.match(r"^q_\d+_opt_\d+$", k):
-                st.session_state.pop(k, None)
+        _clear_quiz_widget_state()
 
 if uploaded_pdf is not None:
     is_new_pdf = (
@@ -1440,12 +1470,12 @@ if uploaded_pdf is not None:
 
     if is_new_pdf or st.session_state.get("pdf_dpi") != img_dpi:
         pdf_bytes = uploaded_pdf.read()
-        doc = fitz.open(stream=pdf_bytes, filetype="pdf")
         pages_img = []
         pages_text = []
-        for page in doc:
-            pages_img.append(page.get_pixmap(dpi=img_dpi).tobytes("png"))
-            pages_text.append(page.get_text("text").strip())
+        with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
+            for page in doc:
+                pages_img.append(page.get_pixmap(dpi=img_dpi).tobytes("png"))
+                pages_text.append(page.get_text("text").strip())
 
         st.session_state.pdf_name = uploaded_pdf.name
         st.session_state.pdf_size = uploaded_pdf.size
@@ -1458,9 +1488,7 @@ if uploaded_pdf is not None:
         st.session_state.script_loaded = None
         if is_new_pdf:
             st.session_state.quizzes = []
-            for k in list(st.session_state.keys()):
-                if k.startswith(("q_text_", "q_ans_")) or re.match(r"^q_\d+_opt_\d+$", k):
-                    st.session_state.pop(k, None)
+            _clear_quiz_widget_state()
 
     pages_img = st.session_state.pages_img
     pages_text = st.session_state.pages_text
@@ -1671,6 +1699,7 @@ if uploaded_pdf is not None:
                 with q_col2:
                     if st.button("🗑️ Xóa", key=f"del_q_{q_idx}"):
                         st.session_state.quizzes.pop(q_idx)
+                        _clear_quiz_widget_state()
                         st.rerun()
 
                 opt_cols = st.columns(4)
