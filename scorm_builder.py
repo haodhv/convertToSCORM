@@ -1,0 +1,746 @@
+import html
+import io
+import json
+import os
+import zipfile
+
+from word_exporter import normalize_quiz_item
+
+PROJECT_DATA_FILENAME = "project_data.json"
+PROJECT_DATA_FORMAT = "scorm2004_ai_bro_project"
+PROJECT_DATA_VERSION = 1
+
+
+def get_active_scorm_quizzes(
+    quizzes: list[dict], max_count: int | None = None, num_slides: int = 1
+) -> list[dict]:
+    selected = []
+    for q in quizzes:
+        norm = normalize_quiz_item(q, num_slides)
+        if norm["question"] and norm["included"]:
+            selected.append(norm)
+    if max_count is not None:
+        return selected[: max(0, int(max_count))]
+    return selected
+
+
+def build_scorm_steps(
+    slides_meta: list[dict],
+    selected_quizzes: list[dict],
+    insert_mode: str = "end",
+    every_n_slides: int = 2,
+) -> list[dict]:
+    num_slides = len(slides_meta)
+    steps: list[dict] = []
+
+    if num_slides == 0:
+        for q_idx, q in enumerate(selected_quizzes):
+            steps.append({
+                "type": "quiz",
+                "quizIndex": q_idx,
+                "question": q["question"],
+                "options": q["options"],
+                "answer": q["answer"],
+                "explanation": q.get("explanation", ""),
+            })
+        return steps
+
+    quizzes_after_slide: dict[int, list[tuple[int, dict]]] = {
+        i: [] for i in range(1, num_slides + 1)
+    }
+
+    if insert_mode == "even" and selected_quizzes:
+        step_n = max(1, int(every_n_slides))
+        q_cursor = 0
+        for slide_num in range(1, num_slides + 1):
+            if q_cursor >= len(selected_quizzes):
+                break
+            if slide_num % step_n == 0:
+                quizzes_after_slide[slide_num].append((q_cursor, selected_quizzes[q_cursor]))
+                q_cursor += 1
+        while q_cursor < len(selected_quizzes):
+            quizzes_after_slide[num_slides].append((q_cursor, selected_quizzes[q_cursor]))
+            q_cursor += 1
+    elif insert_mode == "custom" and selected_quizzes:
+        for q_idx, q in enumerate(selected_quizzes):
+            target = max(1, min(int(q.get("insert_after_slide", num_slides)), num_slides))
+            quizzes_after_slide[target].append((q_idx, q))
+    else:
+        for q_idx, q in enumerate(selected_quizzes):
+            quizzes_after_slide[num_slides].append((q_idx, q))
+
+    for s_idx, s_meta in enumerate(slides_meta):
+        steps.append({
+            "type": "slide",
+            "slideIndex": s_idx,
+            "image": s_meta["image"],
+            "audio": s_meta.get("audio"),
+            "note": s_meta.get("note", ""),
+        })
+        for q_idx, q in quizzes_after_slide.get(s_idx + 1, []):
+            steps.append({
+                "type": "quiz",
+                "quizIndex": q_idx,
+                "question": q["question"],
+                "options": q["options"],
+                "answer": q["answer"],
+                "explanation": q.get("explanation", ""),
+            })
+
+    return steps
+
+
+def build_project_data(
+    lesson_title: str,
+    settings: dict,
+    slides_data: list[dict],
+    quizzes: list[dict],
+    quiz_config: dict,
+) -> dict:
+    return {
+        "format": PROJECT_DATA_FORMAT,
+        "version": PROJECT_DATA_VERSION,
+        "lesson_title": lesson_title,
+        "settings": settings,
+        "slides": slides_data,
+        "quiz_config": quiz_config,
+        "quizzes": quizzes,
+    }
+
+
+def parse_scorm_project_zip(uploaded_zip) -> tuple[dict, list[str]]:
+    uploaded_zip.seek(0)
+    raw_bytes = uploaded_zip.read()
+    if not raw_bytes:
+        raise ValueError("Tệp tải lên bị rỗng.")
+
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(raw_bytes), "r")
+    except zipfile.BadZipFile as e:
+        raise ValueError("Tệp không phải định dạng nén .zip hợp lệ.") from e
+
+    warnings: list[str] = []
+    with zf:
+        names = set(zf.namelist())
+        if PROJECT_DATA_FILENAME not in names:
+            raise ValueError(
+                f"Tệp SCORM (.zip) này không chứa tệp dữ liệu dự án tương thích (`{PROJECT_DATA_FILENAME}`). "
+                "Chỉ các gói SCORM được xuất từ phiên bản hỗ trợ lưu dự án của ứng dụng này mới có thể mở lại để chỉnh sửa."
+            )
+
+        try:
+            project_json = json.loads(zf.read(PROJECT_DATA_FILENAME).decode("utf-8"))
+        except Exception as e:
+            raise ValueError(f"Không thể đọc dữ liệu trong `{PROJECT_DATA_FILENAME}`: {e}") from e
+
+        if not isinstance(project_json, dict) or project_json.get("format") != PROJECT_DATA_FORMAT:
+            raise ValueError(
+                "Tệp `project_data.json` không đúng định dạng dự án của ứng dụng SCORM 2004 AI Bro."
+            )
+
+        raw_slides = project_json.get("slides")
+        if not isinstance(raw_slides, list) or not raw_slides:
+            raise ValueError("Dự án trong gói SCORM không chứa dữ liệu trang chiếu nào.")
+
+        pages_img: list[bytes] = []
+        pages_text: list[str] = []
+        notes: list[str] = []
+        slide_audios: dict[int, dict] = {}
+
+        for idx, s_info in enumerate(raw_slides):
+            if not isinstance(s_info, dict):
+                raise ValueError(f"Dữ liệu trang chiếu số {idx + 1} không hợp lệ.")
+            img_path = str(s_info.get("image", "")).replace("\\", "/").lstrip("/")
+            if not img_path or img_path not in names:
+                raise ValueError(
+                    f"Thiếu tệp ảnh trang chiếu `{img_path or f'slide_{idx + 1}'}` trong gói SCORM."
+                )
+            img_bytes = zf.read(img_path)
+            if not img_bytes:
+                raise ValueError(f"Tệp ảnh `{img_path}` trong gói SCORM bị rỗng.")
+
+            pages_img.append(img_bytes)
+            pages_text.append(str(s_info.get("text", "")))
+            notes.append(str(s_info.get("note", "")))
+
+            aud_path = str(s_info.get("audio") or "").replace("\\", "/").lstrip("/")
+            if aud_path:
+                if aud_path in names:
+                    aud_bytes = zf.read(aud_path)
+                    if aud_bytes:
+                        ext = str(
+                            s_info.get("audio_ext") or os.path.splitext(aud_path)[1].lstrip(".") or "mp3"
+                        )
+                        slide_audios[idx] = {
+                            "bytes": aud_bytes,
+                            "ext": ext,
+                            "source": str(s_info.get("audio_source") or "Khôi phục từ gói SCORM"),
+                            "is_upload": True,
+                        }
+                else:
+                    warnings.append(
+                        f"Trang {idx + 1}: Không tìm thấy tệp âm thanh `{aud_path}` trong gói nén."
+                    )
+
+        num_slides = len(pages_img)
+        raw_quizzes = project_json.get("quizzes", [])
+        quizzes = [
+            normalize_quiz_item(q, num_slides)
+            for q in raw_quizzes
+            if isinstance(q, dict)
+        ]
+
+        raw_qcfg = project_json.get("quiz_config", {})
+        if not isinstance(raw_qcfg, dict):
+            raw_qcfg = {}
+        insert_mode = raw_qcfg.get("insert_mode", "end")
+        if insert_mode not in ("end", "even", "custom"):
+            insert_mode = "end"
+        try:
+            every_n = max(1, min(int(raw_qcfg.get("every_n_slides", 2)), max(1, num_slides)))
+        except (TypeError, ValueError):
+            every_n = 2
+        selected_count = sum(1 for q in quizzes if q["question"] and q["included"])
+        raw_max_count = raw_qcfg.get("max_count", selected_count)
+        try:
+            max_count = max(0, min(int(raw_max_count), max(0, selected_count)))
+        except (TypeError, ValueError):
+            max_count = selected_count
+
+        settings = project_json.get("settings", {})
+        if not isinstance(settings, dict):
+            settings = {}
+
+        payload = {
+            "lesson_title": str(project_json.get("lesson_title", "Bài giảng điện tử SCORM 2004")),
+            "settings": settings,
+            "pages_img": pages_img,
+            "pages_text": pages_text,
+            "notes": notes,
+            "slide_audios": slide_audios,
+            "quizzes": quizzes,
+            "quiz_config": {
+                "insert_mode": insert_mode,
+                "every_n_slides": every_n,
+                "max_count": max_count,
+            },
+        }
+        return payload, warnings
+
+
+def build_imsmanifest(title: str, asset_files: list[str]) -> str:
+    safe_title = (
+        title.replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace('"', "&quot;")
+    )
+    files_xml = "\n".join([f'      <file href="{f}"/>' for f in asset_files])
+
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+<manifest identifier="com.scorm2004.lesson" version="1.0"
+          xmlns="http://www.imsglobal.org/xsd/imscp_v1p1"
+          xmlns:adlcp="http://www.adlnet.org/xsd/adlcp_v1p3"
+          xmlns:adlseq="http://www.adlnet.org/xsd/adlseq_v1p3"
+          xmlns:adlnav="http://www.adlnav.org/xsd/adlnav_v1p3"
+          xmlns:imsss="http://www.imsglobal.org/xsd/imsss"
+          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+          xsi:schemaLocation="http://www.imsglobal.org/xsd/imscp_v1p1 imscp_v1p1.xsd
+                              http://www.adlnet.org/xsd/adlcp_v1p3 adlcp_v1p3.xsd
+                              http://www.adlnet.org/xsd/adlseq_v1p3 adlseq_v1p3.xsd
+                              http://www.adlnav.org/xsd/adlnav_v1p3 adlnav_v1p3.xsd
+                              http://www.imsglobal.org/xsd/imsss imsss_v1p0.xsd">
+  <metadata>
+    <schema>ADL SCORM</schema>
+    <schemaversion>2004 3rd Edition</schemaversion>
+  </metadata>
+  <organizations default="ORG-1">
+    <organization identifier="ORG-1">
+      <title>{safe_title}</title>
+      <item identifier="ITEM-1" identifierref="RES-1">
+        <title>{safe_title}</title>
+      </item>
+    </organization>
+  </organizations>
+  <resources>
+    <resource identifier="RES-1" type="webcontent" adlcp:scormType="sco" href="index.html">
+      <file href="index.html"/>
+{files_xml}
+    </resource>
+  </resources>
+</manifest>
+"""
+
+
+def build_player_html(
+    title: str,
+    steps: list[dict],
+    pass_percent: int,
+    require_audio_finish: bool = False,
+) -> str:
+    steps_json = json.dumps(steps, ensure_ascii=False).replace("</", "<\\/")
+    safe_title = html.escape(title, quote=True)
+    lock_flag = "true" if require_audio_finish else "false"
+
+    return f"""<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>{safe_title}</title>
+  <style>
+    * {{ box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }}
+    body {{ background: #0f172a; color: #f8fafc; display: flex; flex-direction: column; height: 100vh; overflow: hidden; }}
+    header {{ background: #1e293b; padding: 12px 20px; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #334155; }}
+    header h1 {{ font-size: 16px; font-weight: 600; }}
+    .progress-text {{ font-size: 14px; color: #94a3b8; }}
+    main {{ flex: 1; display: flex; align-items: center; justify-content: center; padding: 16px; overflow-y: auto; position: relative; }}
+    main img {{ max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 8px; box-shadow: 0 10px 25px rgba(0,0,0,0.5); background: #fff; }}
+    .caption-box {{ position: absolute; bottom: 20px; left: 50%; transform: translateX(-50%); background: rgba(15, 23, 42, 0.9); padding: 10px 18px; border-radius: 8px; max-width: 80%; font-size: 14px; line-height: 1.5; text-align: center; border: 1px solid #334155; display: none; }}
+    .slide-summary-banner {{ position: absolute; top: 18px; left: 50%; transform: translateX(-50%); background: rgba(20, 83, 45, 0.94); border: 1px solid #22c55e; color: #dcfce7; padding: 10px 18px; border-radius: 8px; max-width: 85%; font-size: 14px; font-weight: 600; text-align: center; display: none; z-index: 5; }}
+    .slide-summary-banner.failed {{ background: rgba(127, 29, 29, 0.94); border-color: #ef4444; color: #fee2e2; }}
+    .quiz-container {{ background: #1e293b; padding: 26px; border-radius: 12px; max-width: 720px; width: 100%; border: 1px solid #334155; display: none; }}
+    .quiz-container h2 {{ margin-bottom: 14px; font-size: 19px; color: #38bdf8; }}
+    .question-text {{ font-size: 17px; font-weight: 600; line-height: 1.5; margin-bottom: 16px; color: #f8fafc; }}
+    .quiz-options {{ display: flex; flex-direction: column; gap: 10px; }}
+    .quiz-opt-btn {{ width: 100%; text-align: left; padding: 12px 16px; background: #0f172a; color: #f8fafc; border: 1px solid #334155; border-radius: 8px; cursor: pointer; font-size: 15px; line-height: 1.4; transition: border-color 0.15s, background 0.15s; }}
+    .quiz-opt-btn:hover:not(:disabled) {{ border-color: #38bdf8; background: #172554; }}
+    .quiz-opt-btn:disabled {{ cursor: default; opacity: 1; }}
+    .quiz-opt-btn.correct {{ background: #14532d; border-color: #22c55e; color: #dcfce7; }}
+    .quiz-opt-btn.wrong {{ background: #7f1d1d; border-color: #ef4444; color: #fee2e2; }}
+    .quiz-feedback {{ margin-top: 14px; padding: 12px 14px; border-radius: 8px; font-weight: 600; font-size: 14px; line-height: 1.5; display: none; white-space: pre-line; }}
+    .quiz-feedback.ok {{ background: rgba(22, 163, 74, 0.2); border: 1px solid #22c55e; color: #86efac; }}
+    .quiz-feedback.err {{ background: rgba(220, 38, 38, 0.2); border: 1px solid #ef4444; color: #fca5a5; }}
+    .quiz-result {{ margin-top: 16px; padding: 16px; border-radius: 8px; font-weight: 600; font-size: 15px; line-height: 1.5; display: none; }}
+    footer {{ background: #1e293b; padding: 10px 20px; display: flex; justify-content: space-between; align-items: center; gap: 12px; border-top: 1px solid #334155; flex-wrap: wrap; }}
+    .controls {{ display: flex; gap: 10px; align-items: center; }}
+    .footer-right {{ display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }}
+    .brand-note {{ font-size: 12px; color: #94a3b8; }}
+    button {{ background: #2563eb; color: white; border: none; padding: 8px 16px; border-radius: 6px; cursor: pointer; font-size: 14px; font-weight: 500; }}
+    button:hover:not(:disabled) {{ background: #1d4ed8; }}
+    button:disabled {{ background: #475569; cursor: not-allowed; opacity: 0.7; }}
+    button.secondary {{ background: #334155; }}
+    button.success {{ background: #16a34a; }}
+    audio {{ height: 36px; max-width: 260px; }}
+  </style>
+</head>
+<body>
+  <header>
+    <h1>{safe_title}</h1>
+    <div class="progress-text" id="pageIndicator">Trang 1 / 1</div>
+  </header>
+
+  <main>
+    <div class="slide-summary-banner" id="slideSummaryBanner"></div>
+    <img id="slideImg" src="" alt="Trang trình chiếu" />
+    <div class="caption-box" id="captionBox"></div>
+
+    <div class="quiz-container" id="quizContainer">
+      <h2 id="quizHeader">📝 Câu hỏi trắc nghiệm</h2>
+      <div class="question-text" id="quizQuestionText"></div>
+      <div class="quiz-options" id="quizOptions"></div>
+      <div class="quiz-feedback" id="quizFeedback"></div>
+      <div class="quiz-result" id="quizResult"></div>
+    </div>
+  </main>
+
+  <footer>
+    <div class="controls">
+      <button id="prevBtn" onclick="changeSlide(-1)">← Trang trước</button>
+      <button id="nextBtn" onclick="changeSlide(1)">Trang sau →</button>
+      <button class="secondary" id="captionBtn" onclick="toggleCaption()">Phụ đề</button>
+    </div>
+    <div class="footer-right">
+      <audio id="audioPlayer" controls></audio>
+      <span class="brand-note">Bài giảng điện tử SCORM 2004</span>
+    </div>
+  </footer>
+
+  <script>
+    const steps = {steps_json};
+    const passPercent = {pass_percent};
+    const requireAudioFinish = {lock_flag};
+    const totalSteps = steps.length;
+    const quizSteps = steps.filter(s => s.type === "quiz");
+    const totalQuizzes = quizSteps.length;
+    const hasQuiz = totalQuizzes > 0;
+
+    let currentIndex = 0;
+    let maxVisited = 0;
+    let showCaption = false;
+    let scormTerminated = false;
+    let lessonFinished = false;
+    let autoAdvanceTimer = null;
+    const quizAnswers = new Array(totalQuizzes).fill(null);
+    const completedAudioSteps = new Set();
+
+    let scormAPI = null;
+    function findAPI(win) {{
+      let attempts = 0;
+      while ((win.API_1484_11 == null) && (win.parent != null) && (win.parent != win)) {{
+        attempts++;
+        if (attempts > 10) return null;
+        win = win.parent;
+      }}
+      return win.API_1484_11 || null;
+    }}
+
+    function initSCORM() {{
+      scormAPI = findAPI(window) || (window.opener ? findAPI(window.opener) : null);
+      if (scormAPI) {{
+        scormAPI.Initialize("");
+        scormAPI.SetValue("cmi.completion_status", "incomplete");
+        scormAPI.Commit("");
+      }}
+    }}
+
+    function allQuizzesAnswered() {{
+      return quizAnswers.every(a => a !== null);
+    }}
+
+    function computeQuizSummary() {{
+      let correct = 0;
+      quizSteps.forEach(q => {{
+        if (quizAnswers[q.quizIndex] === q.answer) correct++;
+      }});
+      const score10 = Number(((correct * 10) / totalQuizzes).toFixed(2));
+      const pass10 = Number(((passPercent / 100) * 10).toFixed(2));
+      const percent = Math.round((correct / totalQuizzes) * 100);
+      const scaled = (correct / totalQuizzes).toFixed(4);
+      const passed = percent >= passPercent;
+      return {{ correct, score10, pass10, percent, scaled, passed }};
+    }}
+
+    function commitQuizScoreToSCORM(summary, markCompleted) {{
+      if (!scormAPI) return;
+      scormAPI.SetValue("cmi.score.min", "0");
+      scormAPI.SetValue("cmi.score.max", "10");
+      scormAPI.SetValue("cmi.score.raw", String(summary.score10));
+      scormAPI.SetValue("cmi.score.scaled", String(summary.scaled));
+      scormAPI.SetValue("cmi.success_status", summary.passed ? "passed" : "failed");
+      if (markCompleted) {{
+        scormAPI.SetValue("cmi.completion_status", "completed");
+        scormAPI.SetValue("cmi.exit", "normal");
+      }}
+      scormAPI.Commit("");
+    }}
+
+    function isLastStepReady() {{
+      if (totalSteps === 0) return false;
+      if (maxVisited < totalSteps - 1) return false;
+      const lastItem = steps[totalSteps - 1];
+      if (lastItem.type === "quiz") {{
+        return allQuizzesAnswered();
+      }}
+      const audioOk = !requireAudioFinish || !lastItem.audio || completedAudioSteps.has(totalSteps - 1);
+      return audioOk && (!hasQuiz || allQuizzesAnswered());
+    }}
+
+    function updateSlideProgress() {{
+      if (scormAPI && totalSteps > 0) {{
+        const progress = ((maxVisited + 1) / totalSteps).toFixed(2);
+        scormAPI.SetValue("cmi.progress_measure", progress);
+        scormAPI.SetValue("cmi.location", String(currentIndex));
+      }}
+
+      if (!lessonFinished && isLastStepReady()) {{
+        if (!hasQuiz) {{
+          lessonFinished = true;
+          if (scormAPI) {{
+            scormAPI.SetValue("cmi.completion_status", "completed");
+            scormAPI.SetValue("cmi.success_status", "passed");
+            scormAPI.SetValue("cmi.score.min", "0");
+            scormAPI.SetValue("cmi.score.max", "10");
+            scormAPI.SetValue("cmi.score.raw", "10");
+            scormAPI.SetValue("cmi.score.scaled", "1");
+            scormAPI.SetValue("cmi.exit", "normal");
+            scormAPI.Commit("");
+          }}
+        }} else if (steps[currentIndex] && steps[currentIndex].type === "slide") {{
+          lessonFinished = true;
+          const summary = computeQuizSummary();
+          commitQuizScoreToSCORM(summary, true);
+          const banner = document.getElementById("slideSummaryBanner");
+          banner.className = "slide-summary-banner" + (summary.passed ? "" : " failed");
+          banner.textContent = `🎉 Hoàn thành bài giảng! Trắc nghiệm: Đúng ${{summary.correct}}/${{totalQuizzes}} câu — Điểm: ${{summary.score10}}/10 (${{summary.percent}}%) - ${{summary.passed ? "ĐẠT" : "CHƯA ĐẠT (Yêu cầu " + summary.pass10 + "/10)"}}.`;
+          banner.style.display = "block";
+        }}
+      }} else if (scormAPI) {{
+        scormAPI.Commit("");
+      }}
+    }}
+
+    function terminateSCORM() {{
+      if (scormAPI && !scormTerminated) {{
+        scormTerminated = true;
+        scormAPI.Terminate("");
+      }}
+    }}
+
+    function closeScormLesson() {{
+      terminateSCORM();
+      try {{ window.open("", "_self"); }} catch (e) {{}}
+      try {{ window.close(); }} catch (e) {{}}
+      try {{ if (window.top && window.top !== window) window.top.close(); }} catch (e) {{}}
+      const resultDiv = document.getElementById("quizResult");
+      if (resultDiv) {{
+        const note = document.createElement("div");
+        note.style.marginTop = "8px";
+        note.style.fontSize = "13px";
+        note.style.fontWeight = "400";
+        note.textContent = "✅ Đã lưu kết quả và kết thúc phiên SCORM. Nếu trình duyệt chặn tự đóng, bạn có thể đóng cửa sổ này.";
+        resultDiv.appendChild(note);
+      }}
+    }}
+
+    const slideImg = document.getElementById("slideImg");
+    const audioPlayer = document.getElementById("audioPlayer");
+    const pageIndicator = document.getElementById("pageIndicator");
+    const prevBtn = document.getElementById("prevBtn");
+    const nextBtn = document.getElementById("nextBtn");
+    const captionBox = document.getElementById("captionBox");
+    const captionBtn = document.getElementById("captionBtn");
+    const quizContainer = document.getElementById("quizContainer");
+    const slideSummaryBanner = document.getElementById("slideSummaryBanner");
+
+    audioPlayer.addEventListener("ended", () => {{
+      completedAudioSteps.add(currentIndex);
+      if (currentIndex < totalSteps - 1) {{
+        nextBtn.disabled = false;
+        nextBtn.textContent = "Trang sau →";
+      }}
+      updateSlideProgress();
+    }});
+
+    function escapeHtml(str) {{
+      return String(str)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;");
+    }}
+
+    function renderQuizQuestion(stepItem) {{
+      const qIdx = stepItem.quizIndex;
+      const header = document.getElementById("quizHeader");
+      const qText = document.getElementById("quizQuestionText");
+      const optBox = document.getElementById("quizOptions");
+      const fbBox = document.getElementById("quizFeedback");
+      const resultDiv = document.getElementById("quizResult");
+
+      header.textContent = `📝 Câu hỏi ${{qIdx + 1}} / ${{totalQuizzes}}`;
+      qText.textContent = stepItem.question;
+      fbBox.style.display = "none";
+      fbBox.className = "quiz-feedback";
+      if (!lessonFinished) resultDiv.style.display = "none";
+
+      const chosen = quizAnswers[qIdx];
+      const answered = chosen !== null;
+
+      optBox.innerHTML = stepItem.options.map((opt, oIdx) => {{
+        let cls = "quiz-opt-btn";
+        if (answered) {{
+          if (oIdx === stepItem.answer) cls += " correct";
+          else if (oIdx === chosen) cls += " wrong";
+        }}
+        const disabledAttr = answered ? "disabled" : "";
+        return `<button class="${{cls}}" ${{disabledAttr}} onclick="selectQuizOption(${{qIdx}}, ${{oIdx}})"><strong>${{String.fromCharCode(65 + oIdx)}}.</strong> ${{escapeHtml(opt)}}</button>`;
+      }}).join("");
+
+      if (answered) {{
+        const isCorrect = chosen === stepItem.answer;
+        fbBox.style.display = "block";
+        fbBox.className = "quiz-feedback " + (isCorrect ? "ok" : "err");
+        let fbText = isCorrect
+          ? "✅ Chính xác!"
+          : `❌ Chưa chính xác! Đáp án đúng là: ${{String.fromCharCode(65 + stepItem.answer)}}. ${{stepItem.options[stepItem.answer]}}`;
+        if (stepItem.explanation) {{
+          fbText += `\n💡 Giải thích: ${{stepItem.explanation}}`;
+        }}
+        fbBox.textContent = fbText;
+      }}
+    }}
+
+    function selectQuizOption(qIdx, oIdx) {{
+      if (quizAnswers[qIdx] !== null) return;
+      quizAnswers[qIdx] = oIdx;
+      const stepItem = steps[currentIndex];
+      renderQuizQuestion(stepItem);
+
+      const fbBox = document.getElementById("quizFeedback");
+      const isLastStep = currentIndex >= totalSteps - 1;
+
+      if (allQuizzesAnswered()) {{
+        const summary = computeQuizSummary();
+        if (isLastStep) {{
+          fbBox.textContent += "\nĐang chấm điểm...";
+          autoAdvanceTimer = setTimeout(() => {{
+            finishAndCloseQuiz();
+          }}, 1400);
+          return;
+        }} else {{
+          commitQuizScoreToSCORM(summary, false);
+        }}
+      }}
+
+      if (!isLastStep) {{
+        nextBtn.disabled = false;
+        nextBtn.textContent = "Trang sau →";
+        fbBox.textContent += "\nĐang chuyển tiếp...";
+        autoAdvanceTimer = setTimeout(() => {{
+          renderStep(currentIndex + 1);
+        }}, 1800);
+      }}
+    }}
+
+    function finishAndCloseQuiz() {{
+      if (lessonFinished) return;
+      lessonFinished = true;
+      const summary = computeQuizSummary();
+
+      const resultDiv = document.getElementById("quizResult");
+      resultDiv.style.display = "block";
+      resultDiv.style.background = summary.passed ? "#14532d" : "#7f1d1d";
+      resultDiv.textContent = `Kết quả: Đúng ${{summary.correct}}/${{totalQuizzes}} câu — Điểm: ${{summary.score10}}/10 (${{summary.percent}}%) - ${{summary.passed ? "ĐẠT" : "CHƯA ĐẠT (Yêu cầu " + summary.pass10 + "/10)"}}. Bài SCORM sẽ tự động đóng sau 3 giây...`;
+
+      commitQuizScoreToSCORM(summary, true);
+
+      prevBtn.disabled = true;
+      nextBtn.disabled = true;
+      setTimeout(closeScormLesson, 3000);
+    }}
+
+    function renderStep(index) {{
+      if (autoAdvanceTimer) {{
+        clearTimeout(autoAdvanceTimer);
+        autoAdvanceTimer = null;
+      }}
+      if (totalSteps === 0) return;
+      currentIndex = index;
+      if (currentIndex > maxVisited) maxVisited = currentIndex;
+
+      const item = steps[currentIndex];
+      prevBtn.disabled = currentIndex === 0 || (lessonFinished && item.type === "quiz");
+      nextBtn.textContent = "Trang sau →";
+
+      if (item.type === "quiz") {{
+        slideImg.style.display = "none";
+        captionBox.style.display = "none";
+        captionBtn.style.display = "none";
+        slideSummaryBanner.style.display = "none";
+        audioPlayer.pause();
+        audioPlayer.style.display = "none";
+        quizContainer.style.display = "block";
+        renderQuizQuestion(item);
+        const answered = quizAnswers[item.quizIndex] !== null;
+        if (!answered) {{
+          nextBtn.disabled = true;
+          nextBtn.textContent = "⏳ Trả lời để tiếp tục";
+        }} else {{
+          nextBtn.disabled = currentIndex >= totalSteps - 1 || lessonFinished;
+        }}
+        pageIndicator.textContent = `Câu hỏi ${{item.quizIndex + 1}} / ${{totalQuizzes}} (Bước ${{currentIndex + 1}} / ${{totalSteps}})`;
+      }} else {{
+        quizContainer.style.display = "none";
+        slideImg.style.display = "block";
+        captionBtn.style.display = "inline-block";
+        if (!lessonFinished) slideSummaryBanner.style.display = "none";
+
+        slideImg.src = item.image;
+        pageIndicator.textContent = `Trang ${{item.slideIndex + 1}} (Bước ${{currentIndex + 1}} / ${{totalSteps}})`;
+        captionBox.textContent = item.note || "";
+        captionBox.style.display = (showCaption && item.note) ? "block" : "none";
+
+        if (item.audio) {{
+          audioPlayer.style.display = "block";
+          audioPlayer.src = item.audio;
+          audioPlayer.play().catch(() => {{}});
+          if (requireAudioFinish && !completedAudioSteps.has(currentIndex)) {{
+            nextBtn.disabled = true;
+            nextBtn.textContent = "⏳ Nghe hết để tiếp tục";
+          }} else {{
+            nextBtn.disabled = currentIndex === totalSteps - 1;
+          }}
+        }} else {{
+          audioPlayer.pause();
+          audioPlayer.removeAttribute("src");
+          audioPlayer.style.display = "none";
+          nextBtn.disabled = currentIndex === totalSteps - 1;
+        }}
+      }}
+      updateSlideProgress();
+    }}
+
+    function changeSlide(step) {{
+      const next = currentIndex + step;
+      if (next >= 0 && next < totalSteps) renderStep(next);
+    }}
+
+    function toggleCaption() {{
+      showCaption = !showCaption;
+      const item = steps[currentIndex];
+      captionBox.style.display = (showCaption && item && item.type === "slide" && item.note) ? "block" : "none";
+    }}
+
+    window.addEventListener("load", () => {{
+      initSCORM();
+      renderStep(0);
+    }});
+    window.addEventListener("beforeunload", terminateSCORM);
+  </script>
+</body>
+</html>
+"""
+
+
+def package_scorm_zip(
+    lesson_title: str,
+    slides_meta: list[dict],
+    project_slides_meta: list[dict],
+    asset_files: list[str],
+    tmp_dir: str,
+    active_scorm_quizzes: list[dict],
+    all_quizzes_norm: list[dict],
+    export_insert_mode: str,
+    export_every_n: int,
+    max_q_cfg: int,
+    pass_percent: int,
+    require_audio_finish: bool,
+    settings: dict,
+) -> io.BytesIO:
+    scorm_steps = build_scorm_steps(
+        slides_meta,
+        active_scorm_quizzes,
+        insert_mode=export_insert_mode,
+        every_n_slides=export_every_n,
+    )
+    html_code = build_player_html(
+        lesson_title,
+        scorm_steps,
+        pass_percent,
+        require_audio_finish=require_audio_finish,
+    )
+    project_data = build_project_data(
+        lesson_title=lesson_title,
+        settings=settings,
+        slides_data=project_slides_meta,
+        quizzes=all_quizzes_norm,
+        quiz_config={
+            "insert_mode": export_insert_mode,
+            "every_n_slides": export_every_n,
+            "max_count": max_q_cfg,
+        },
+    )
+    project_data_json = json.dumps(project_data, ensure_ascii=False, indent=2)
+    manifest_files = list(asset_files) + [PROJECT_DATA_FILENAME]
+    manifest_code = build_imsmanifest(lesson_title, manifest_files)
+
+    zip_buf = io.BytesIO()
+    with zipfile.ZipFile(zip_buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("imsmanifest.xml", manifest_code)
+        zf.writestr("index.html", html_code)
+        zf.writestr(PROJECT_DATA_FILENAME, project_data_json.encode("utf-8"))
+        for rel in asset_files:
+            zf.write(os.path.join(tmp_dir, rel), arcname=rel)
+
+    zip_buf.seek(0)
+    return zip_buf
