@@ -1,0 +1,8 @@
+{
+  "name": "PDF sang SCORM 2004 AI Bro",
+  "description": "Chuyển đổi bài giảng PDF thành khóa học SCORM 2004 chuẩn LMS với lời thuyết minh AI, giọng đọc tự nhiên và bài kiểm tra trắc nghiệm.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
