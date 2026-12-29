@@ -581,6 +581,35 @@ def _clear_note_widget_state():
             st.session_state.pop(k, None)
 
 
+def _ensure_slide_notes_len(num_slides: int) -> list[str]:
+    notes = st.session_state.get("slide_notes")
+    if not isinstance(notes, list):
+        notes = []
+    target = max(0, int(num_slides))
+    if len(notes) < target:
+        notes.extend([""] * (target - len(notes)))
+    elif len(notes) > target:
+        notes = notes[:target]
+    st.session_state["slide_notes"] = notes
+    return notes
+
+
+def _get_slide_note(idx: int) -> str:
+    notes = st.session_state.get("slide_notes", [])
+    if 0 <= idx < len(notes):
+        return str(notes[idx] or "")
+    return ""
+
+
+def _set_slide_note(idx: int, text: str):
+    notes = _ensure_slide_notes_len(max(idx + 1, len(st.session_state.get("pages_img", []))))
+    notes[idx] = str(text or "")
+
+
+def _sync_note_from_widget(idx: int):
+    _set_slide_note(idx, st.session_state.get(f"note_{idx}", ""))
+
+
 def _init_session_defaults():
     defaults = {
         "lesson_title_input": "Bài giảng điện tử SCORM 2004",
@@ -601,6 +630,7 @@ def _init_session_defaults():
         "project_source": None,
         "pages_img": [],
         "pages_text": [],
+        "slide_notes": [],
         "slide_audios": {},
         "quizzes": [],
         "ref_combined_cache": "",
@@ -665,8 +695,9 @@ def _apply_pending_scorm_import():
 
     st.session_state["pages_img"] = payload["pages_img"]
     st.session_state["pages_text"] = payload["pages_text"]
+    st.session_state["slide_notes"] = [str(n or "") for n in payload["notes"]]
     st.session_state["slide_audios"] = payload["slide_audios"]
-    for i, note_txt in enumerate(payload["notes"]):
+    for i, note_txt in enumerate(st.session_state["slide_notes"]):
         st.session_state[f"note_{i}"] = note_txt
 
     st.session_state["quizzes"] = payload["quizzes"]
@@ -826,11 +857,8 @@ _audio_count_kpi = sum(
     for i in range(_total_slides_kpi)
     if st.session_state.get("slide_audios", {}).get(i, {}).get("bytes")
 )
-_notes_count_kpi = sum(
-    1
-    for i in range(_total_slides_kpi)
-    if st.session_state.get(f"note_{i}", "").strip()
-)
+_slide_notes_kpi = _ensure_slide_notes_len(_total_slides_kpi)
+_notes_count_kpi = sum(1 for n in _slide_notes_kpi if str(n).strip())
 step1_done = _total_slides_kpi > 0
 step2_done = step1_done and (
     bool(st.session_state.get("step2_confirmed", False))
@@ -1004,6 +1032,7 @@ if active_step == "step1":
                     st.session_state.pop("pdf_size", None)
                     st.session_state["pages_img"] = []
                     st.session_state["pages_text"] = []
+                    st.session_state["slide_notes"] = []
                     st.session_state["slide_audios"] = {}
                     st.session_state["project_source"] = None
                     st.session_state["quizzes"] = []
@@ -1042,6 +1071,7 @@ if active_step == "step1":
                         st.session_state["pdf_dpi"] = img_dpi
                         st.session_state["pages_img"] = pages_img_new
                         st.session_state["pages_text"] = pages_text_new
+                        st.session_state["slide_notes"] = [""] * len(pages_img_new)
                         st.session_state["slide_audios"] = {}
                         for i in range(len(pages_img_new)):
                             st.session_state[f"note_{i}"] = ""
@@ -1117,6 +1147,7 @@ if active_step == "step1":
                     _clear_quiz_widget_state()
                     st.session_state["pages_img"] = []
                     st.session_state["pages_text"] = []
+                    st.session_state["slide_notes"] = []
                     st.session_state["slide_audios"] = {}
                     st.session_state["quizzes"] = []
                     st.session_state["project_source"] = None
@@ -1181,8 +1212,10 @@ elif active_step == "step2":
                                 slide_images=pages_img,
                             )
                             filled_count = 0
+                            notes_store = _ensure_slide_notes_len(len(pages_img))
                             for i, txt in enumerate(generated_notes):
                                 clean_note = str(txt).strip()
+                                notes_store[i] = clean_note
                                 st.session_state[f"note_{i}"] = clean_note
                                 if clean_note:
                                     filled_count += 1
@@ -1204,10 +1237,11 @@ elif active_step == "step2":
                     width="stretch",
                     key="btn_batch_tts",
                 ):
+                    notes_store = _ensure_slide_notes_len(len(pages_img))
                     items_to_gen = [
-                        (i, st.session_state.get(f"note_{i}", "").strip())
+                        (i, notes_store[i].strip())
                         for i in range(len(pages_img))
-                        if st.session_state.get(f"note_{i}", "").strip()
+                        if notes_store[i].strip()
                     ]
                     if not items_to_gen:
                         st.warning("Chưa có trang nào có lời thoại.")
@@ -1247,7 +1281,7 @@ elif active_step == "step2":
                             st.error(f"❌ Lỗi trong quá trình tạo âm thanh hàng loạt: {e}")
 
             with tb3:
-                current_notes = [st.session_state.get(f"note_{i}", "") for i in range(len(pages_img))]
+                current_notes = list(_ensure_slide_notes_len(len(pages_img)))
                 if any(n.strip() for n in current_notes):
                     docx_bytes = export_notes_to_docx(lesson_title, current_notes)
                     st.download_button(
@@ -1280,8 +1314,10 @@ elif active_step == "step2":
                                 )
                                 st.session_state["script_loaded"] = script_id
                                 if matched_count > 0:
+                                    notes_store = _ensure_slide_notes_len(len(pages_img))
                                     for i, txt in enumerate(parsed_notes):
                                         if txt.strip():
+                                            notes_store[i] = txt.strip()
                                             st.session_state[f"note_{i}"] = txt.strip()
                                     st.session_state["script_import_done_msg"] = (
                                         f"✅ Đã nạp thành công lời giảng cho **{matched_count}/{len(pages_img)} slide** từ `{uploaded_script.name}`!"
@@ -1347,11 +1383,14 @@ elif active_step == "step2":
                             unsafe_allow_html=True,
                         )
                 with c2:
-                    st.session_state.setdefault(f"note_{idx}", "")
+                    if f"note_{idx}" not in st.session_state:
+                        st.session_state[f"note_{idx}"] = _get_slide_note(idx)
                     st.text_area(
                         f"Lời thuyết minh trang {idx + 1}",
                         height=125,
                         key=f"note_{idx}",
+                        on_change=_sync_note_from_widget,
+                        args=(idx,),
                     )
 
                     b_col1, b_col2, b_col3 = st.columns([1.4, 1.1, 0.8])
@@ -1361,7 +1400,7 @@ elif active_step == "step2":
                             key=f"btn_gen_aud_{idx}",
                             width="stretch",
                         ):
-                            txt = st.session_state.get(f"note_{idx}", "").strip()
+                            txt = _get_slide_note(idx).strip()
                             if txt:
                                 try:
                                     with st.spinner("Đang tạo file âm thanh..."):
@@ -1849,9 +1888,8 @@ else:
                     every_n_slides=export_every_n,
                 )
 
-                notes_filled = sum(
-                    1 for i in range(num_slides) if st.session_state.get(f"note_{i}", "").strip()
-                )
+                slide_notes_export = _ensure_slide_notes_len(num_slides)
+                notes_filled = sum(1 for n in slide_notes_export if n.strip())
                 ready_audio = sum(
                     1
                     for i in range(num_slides)
@@ -1861,7 +1899,7 @@ else:
                     1
                     for i in range(num_slides)
                     if not st.session_state.slide_audios.get(i, {}).get("bytes")
-                    and st.session_state.get(f"note_{i}", "").strip()
+                    and slide_notes_export[i].strip()
                 )
 
                 st.markdown(
@@ -1870,7 +1908,7 @@ else:
                       <div class="summary-item"><strong>Tên bài giảng:</strong> {html.escape(lesson_title)}</div>
                       <div class="summary-item"><strong>Chuẩn xuất:</strong> SCORM 2004 (3rd Ed)</div>
                       <div class="summary-item"><strong>Tổng số trang:</strong> {num_slides} slide</div>
-                      <div class="summary-item"><strong>Trang có lời thoại:</strong> {notes_filled} / {num_slides}</div>
+                      <div class="summary-item"><strong>Số slide đã có lời thuyết minh / phụ đề:</strong> {notes_filled} / {num_slides} slide</div>
                       <div class="summary-item"><strong>Âm thanh sẵn có:</strong> {ready_audio} (tạo thêm {pending_audio})</div>
                       <div class="summary-item"><strong>Trắc nghiệm chèn:</strong> {len(preview_active_quizzes)} câu (Đạt ≥ {pass_percent}%)</div>
                       <div class="summary-item"><strong>Khóa chuyển trang:</strong> {'Có' if require_audio_finish else 'Không'}</div>
@@ -1911,13 +1949,13 @@ else:
                             total = len(pages_img)
 
                             missing_audio_items = [
-                                (idx, st.session_state.get(f"note_{idx}", "").strip())
+                                (idx, slide_notes_export[idx].strip())
                                 for idx in range(total)
                                 if not (
                                     st.session_state.slide_audios.get(idx)
                                     and st.session_state.slide_audios[idx].get("bytes")
                                 )
-                                and st.session_state.get(f"note_{idx}", "").strip()
+                                and slide_notes_export[idx].strip()
                             ]
                             generated_audio_map = {}
                             if missing_audio_items:
@@ -1943,7 +1981,7 @@ else:
                                     f.write(img_bytes)
                                 asset_files.append(img_rel)
 
-                                note_txt = st.session_state.get(f"note_{idx}", "").strip()
+                                note_txt = slide_notes_export[idx].strip()
                                 saved_aud = st.session_state.slide_audios.get(idx)
                                 audio_rel = None
                                 audio_ext = ""
