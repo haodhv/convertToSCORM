@@ -145,6 +145,26 @@ def build_scorm_steps(
     return steps
 
 
+def format_steps_preview_html(steps: list[dict], max_items: int = 36) -> str:
+    """Sinh HTML sơ đồ xem trước thứ tự trình chiếu trực quan (Slide 1 -> Slide 2 -> [Câu hỏi 1] -> ...)."""
+    if not steps:
+        return '<span style="color:#64748B;font-size:0.86rem;">Chưa có bước trình chiếu nào.</span>'
+    chips = []
+    for step in steps[:max_items]:
+        if step.get("type") == "slide":
+            chips.append(
+                f'<span class="flow-chip slide">Slide {int(step["slideIndex"]) + 1}</span>'
+            )
+        else:
+            chips.append(
+                f'<span class="flow-chip quiz">[Câu hỏi {int(step["quizIndex"]) + 1}]</span>'
+            )
+    body = '<span class="flow-arrow">→</span>'.join(chips)
+    if len(steps) > max_items:
+        body += f'<span class="flow-arrow">→</span><span class="flow-chip more">+{len(steps) - max_items} bước nữa</span>'
+    return f'<div class="flow-diagram">{body}</div>'
+
+
 def build_project_data(
     lesson_title: str,
     settings: dict,

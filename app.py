@@ -22,6 +22,7 @@ from ai_generator import (
 )
 from scorm_builder import (
     build_scorm_steps,
+    format_steps_preview_html,
     get_active_scorm_quizzes,
     package_scorm_zip,
     parse_scorm_project_zip,
@@ -343,6 +344,62 @@ st.markdown(
       }
       .summary-item strong { color: #0F172A; }
 
+      /* Visual Flow Diagram */
+      .flow-diagram {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.38rem;
+        padding: 0.72rem 0.85rem;
+        background: #F8FAFC;
+        border: 1px solid #E2E8F0;
+        border-radius: 10px;
+        margin-top: 0.45rem;
+        margin-bottom: 0.65rem;
+      }
+      .flow-chip {
+        display: inline-flex;
+        align-items: center;
+        padding: 0.2rem 0.58rem;
+        border-radius: 6px;
+        font-size: 0.78rem;
+        font-weight: 700;
+        line-height: 1.3;
+      }
+      .flow-chip.slide {
+        background: #EFF6FF;
+        color: #1D4ED8;
+        border: 1px solid #BFDBFE;
+      }
+      .flow-chip.quiz {
+        background: #ECFDF5;
+        color: #059669;
+        border: 1px solid #A7F3D0;
+      }
+      .flow-chip.more {
+        background: #F1F5F9;
+        color: #475569;
+        border: 1px solid #CBD5E1;
+      }
+      .flow-arrow {
+        color: #94A3B8;
+        font-weight: 700;
+        font-size: 0.82rem;
+      }
+
+      /* Step Gate Notice */
+      .step-gate-box {
+        background: #FFFBEB;
+        border: 1px solid #FDE68A;
+        border-left: 4px solid #D97706;
+        border-radius: 10px;
+        padding: 1rem 1.2rem;
+        color: #92400E;
+        font-size: 0.93rem;
+        font-weight: 600;
+        margin-bottom: 0.85rem;
+      }
+
       div[data-testid="stMarkdownContainer"] p,
       div[data-testid="stMarkdownContainer"] li {
         line-height: 1.52 !important;
@@ -402,9 +459,9 @@ SPEECH_RATE_OPTIONS = ["-30%", "-20%", "-10%", "+0%", "+10%", "+20%", "+30%"]
 IMG_DPI_OPTIONS = [120, 150, 200]
 
 INSERT_MODE_LABELS = {
-    "end": "Chèn toàn bộ vào cuối bài giảng (sau trang cuối cùng)",
-    "even": "Chèn xen kẽ tự động — chia đều sau mỗi N trang",
-    "custom": "Chèn xen kẽ thủ công — chọn vị trí sau từng trang cụ thể",
+    "end": "1. Chèn toàn bộ vào cuối bài (sau slide cuối cùng)",
+    "even": "2. Chèn xen kẽ tự động sau mỗi N slide",
+    "custom": "3. Chèn vào vị trí slide bất kỳ do người dùng chỉ định",
 }
 
 
@@ -437,6 +494,7 @@ def _init_session_defaults():
         "quiz_insert_mode": "end",
         "quiz_every_n_slides": 2,
         "quiz_max_count_auto": True,
+        "step2_confirmed": False,
         "project_source": None,
         "pages_img": [],
         "pages_text": [],
@@ -514,6 +572,7 @@ def _apply_pending_scorm_import():
     st.session_state["quiz_every_n_slides"] = qcfg["every_n_slides"]
     st.session_state["quiz_max_count"] = qcfg["max_count"]
     st.session_state["quiz_max_count_auto"] = False
+    st.session_state["step2_confirmed"] = True
 
     st.session_state["project_source"] = "scorm"
     st.session_state["imported_scorm_name"] = pending["file_name"]
@@ -645,7 +704,7 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-# ===================== KPI CARDS =====================
+# ===================== STEP STATUS & KPI CARDS =====================
 _pages_img_kpi = st.session_state.get("pages_img", [])
 _total_slides_kpi = len(_pages_img_kpi)
 _audio_count_kpi = sum(
@@ -653,19 +712,49 @@ _audio_count_kpi = sum(
     for i in range(_total_slides_kpi)
     if st.session_state.get("slide_audios", {}).get(i, {}).get("bytes")
 )
-_all_q_kpi = st.session_state.get("quizzes", [])
-_valid_q_kpi = [q for q in _all_q_kpi if str(q.get("question", "")).strip()]
-_selected_q_kpi = [q for q in _valid_q_kpi if q.get("included", True)]
+_notes_count_kpi = sum(
+    1
+    for i in range(_total_slides_kpi)
+    if st.session_state.get(f"note_{i}", "").strip()
+)
+step1_done = _total_slides_kpi > 0
+step2_done = step1_done and (
+    bool(st.session_state.get("step2_confirmed", False))
+    or _notes_count_kpi > 0
+    or _audio_count_kpi > 0
+)
+
+_all_q_kpi = [
+    normalize_quiz_item(q, max(1, _total_slides_kpi))
+    for q in st.session_state.get("quizzes", [])
+]
+_valid_q_kpi = [q for q in _all_q_kpi if q["question"]]
+_selected_q_kpi = [q for q in _valid_q_kpi if q["included"]]
+if st.session_state.get("quiz_max_count_auto", True) or "quiz_max_count" not in st.session_state:
+    _effective_max_q_kpi = len(_selected_q_kpi)
+else:
+    _effective_max_q_kpi = max(
+        0, min(int(st.session_state.get("quiz_max_count", len(_selected_q_kpi))), len(_selected_q_kpi))
+    )
+_active_scorm_q_kpi = _selected_q_kpi[:_effective_max_q_kpi]
+
 _mode_kpi = st.session_state.get("quiz_insert_mode", "end")
-if _mode_kpi == "even":
+if len(_active_scorm_q_kpi) == 0:
+    _mode_label_kpi = "Không có câu hỏi"
+    _mode_sub_kpi = "Chỉ xuất slide & thuyết minh"
+elif _mode_kpi == "even":
     _mode_label_kpi = f"Mỗi {st.session_state.get('quiz_every_n_slides', 2)} slide"
     _mode_sub_kpi = "Chèn xen kẽ tự động"
 elif _mode_kpi == "custom":
-    _mode_label_kpi = "Thủ công"
-    _mode_sub_kpi = "Chọn vị trí từng câu"
+    _positions_unique = sorted({int(q["insert_after_slide"]) for q in _active_scorm_q_kpi})
+    _pos_str = ", ".join(str(p) for p in _positions_unique[:4]) + (
+        "..." if len(_positions_unique) > 4 else ""
+    )
+    _mode_label_kpi = "Vị trí tùy chỉnh"
+    _mode_sub_kpi = f"Chèn sau Slide {_pos_str}" if _pos_str else "Chọn vị trí từng câu"
 else:
     _mode_label_kpi = "Cuối bài"
-    _mode_sub_kpi = "Sau trang cuối cùng"
+    _mode_sub_kpi = f"Sau Slide {_total_slides_kpi}" if _total_slides_kpi > 0 else "Sau slide cuối cùng"
 
 _audio_cls = "emerald" if (_total_slides_kpi > 0 and _audio_count_kpi == _total_slides_kpi) else "cobalt"
 _source_sub = (
@@ -693,7 +782,7 @@ st.markdown(
       </div>
       <div class="kpi-card">
         <div class="kpi-label">Số câu trắc nghiệm</div>
-        <div class="kpi-value emerald">{len(_selected_q_kpi)} / {len(_valid_q_kpi)}</div>
+        <div class="kpi-value emerald">{len(_active_scorm_q_kpi)} / {len(_valid_q_kpi)}</div>
         <div class="kpi-sub">Đang chọn đưa vào SCORM</div>
       </div>
       <div class="kpi-card">
@@ -707,14 +796,24 @@ st.markdown(
 )
 
 # ===================== 4-TAB STUDIO WORKFLOW =====================
-tab_source, tab_slides, tab_quiz, tab_export = st.tabs(
-    [
-        "📂 1. Nguồn dữ liệu",
-        f"🖼️ 2. Slide & Thuyết minh ({_total_slides_kpi})",
-        f"📝 3. Câu hỏi trắc nghiệm ({len(_valid_q_kpi)})",
-        "🚀 4. Đóng gói SCORM",
-    ]
+_t1_lbl = "✅ 1. Nguồn dữ liệu" if step1_done else "📂 1. Nguồn dữ liệu"
+_t2_lbl = (
+    f"✅ 2. Slide & Thuyết minh ({_total_slides_kpi})"
+    if step2_done
+    else (
+        f"🖼️ 2. Slide & Thuyết minh ({_total_slides_kpi})"
+        if step1_done
+        else "🔒 2. Slide & Thuyết minh"
+    )
 )
+_t3_lbl = (
+    f"📝 3. Câu hỏi trắc nghiệm ({len(_valid_q_kpi)})"
+    if step2_done
+    else "🔒 3. Câu hỏi trắc nghiệm"
+)
+_t4_lbl = "🚀 4. Đóng gói SCORM" if step2_done else "🔒 4. Đóng gói SCORM"
+
+tab_source, tab_slides, tab_quiz, tab_export = st.tabs([_t1_lbl, _t2_lbl, _t3_lbl, _t4_lbl])
 
 # ---------- TAB 1: NGUỒN DỮ LIỆU ----------
 with tab_source:
@@ -778,6 +877,7 @@ with tab_source:
                     st.session_state["slide_audios"] = {}
                     st.session_state["project_source"] = None
                     st.session_state["quizzes"] = []
+                    st.session_state["step2_confirmed"] = False
                     _clear_note_widget_state()
                     _clear_quiz_widget_state()
                     st.rerun()
@@ -821,6 +921,7 @@ with tab_source:
                             st.session_state["quiz_insert_mode"] = "end"
                             st.session_state["quiz_every_n_slides"] = 2
                             st.session_state["quiz_max_count_auto"] = True
+                            st.session_state["step2_confirmed"] = False
                             _clear_quiz_widget_state()
                         st.rerun()
                     except Exception as e:
@@ -889,6 +990,7 @@ with tab_source:
                     st.session_state["slide_audios"] = {}
                     st.session_state["quizzes"] = []
                     st.session_state["project_source"] = None
+                    st.session_state["step2_confirmed"] = False
                     for k in ("imported_scorm_name", "scorm_zip_sig", "scorm_import_warnings"):
                         st.session_state.pop(k, None)
                     st.rerun()
@@ -910,8 +1012,16 @@ has_active_project = bool(pages_img)
 
 # ---------- TAB 2: SLIDE & THUYẾT MINH ----------
 with tab_slides:
-    if not has_active_project:
-        st.info("👈 Vui lòng tải tệp bài giảng `.pdf` hoặc nhập gói SCORM `.zip` ở **Tab 1 – Nguồn dữ liệu** để bắt đầu.")
+    if not step1_done:
+        st.markdown(
+            '<div class="step-gate-box">🔒 Vui lòng hoàn thành Bước 1: Tải lên tài liệu hoặc nhập gói SCORM trước khi tiếp tục.</div>',
+            unsafe_allow_html=True,
+        )
+        st.button(
+            "🤖 AI tự động viết lời thuyết minh (Đang khóa — cần hoàn thành Bước 1)",
+            disabled=True,
+            key="btn_locked_tab2",
+        )
     else:
         with st.container(border=True):
             st.markdown("**✨ Thanh công cụ Thuyết minh AI & Kịch bản**")
@@ -1048,6 +1158,32 @@ with tab_slides:
             if "ai_narr_done_msg" in st.session_state:
                 st.success(st.session_state.pop("ai_narr_done_msg"))
 
+        with st.container(border=True):
+            g_col1, g_col2 = st.columns([2.6, 1.4], vertical_alignment="center")
+            with g_col1:
+                if step2_done:
+                    st.markdown(
+                        '<div class="status-pill ok">✓ Bước 2 đã hoàn tất — Đã mở khóa Bước 3 (Trắc nghiệm - tùy chọn) & Bước 4 (Đóng gói SCORM)</div>',
+                        unsafe_allow_html=True,
+                    )
+                else:
+                    st.markdown(
+                        '<div class="status-pill warn">○ Hãy soạn lời thuyết minh / tạo âm thanh hoặc bấm xác nhận để mở khóa Bước 3 & Bước 4</div>',
+                        unsafe_allow_html=True,
+                    )
+            with g_col2:
+                if not step2_done:
+                    if st.button(
+                        "✅ Hoàn tất Bước 2 & Tiếp tục",
+                        type="primary",
+                        width="stretch",
+                        key="btn_confirm_step2",
+                    ):
+                        st.session_state["step2_confirmed"] = True
+                        st.rerun()
+                else:
+                    st.caption("Bạn có thể chuyển sang Tab 3 hoặc đi thẳng sang Tab 4.")
+
         for idx, img_bytes in enumerate(pages_img):
             saved_aud = st.session_state.slide_audios.get(idx)
             with st.container(border=True):
@@ -1127,8 +1263,26 @@ with tab_slides:
 
 # ---------- TAB 3: CÂU HỎI TRẮC NGHIỆM ----------
 with tab_quiz:
-    if not has_active_project:
-        st.info("👈 Vui lòng tải tệp bài giảng `.pdf` hoặc nhập gói SCORM `.zip` ở **Tab 1 – Nguồn dữ liệu** để quản lý câu hỏi trắc nghiệm.")
+    if not step1_done:
+        st.markdown(
+            '<div class="step-gate-box">🔒 Vui lòng hoàn thành Bước 1: Tải lên tài liệu hoặc nhập gói SCORM trước khi tiếp tục.</div>',
+            unsafe_allow_html=True,
+        )
+        st.button(
+            "🤖 Tạo câu hỏi bằng AI (Đang khóa — cần hoàn thành Bước 1)",
+            disabled=True,
+            key="btn_locked_tab3_s1",
+        )
+    elif not step2_done:
+        st.markdown(
+            '<div class="step-gate-box">🔒 Vui lòng hoàn thành Bước 2 (kiểm tra slide, soạn lời thuyết minh hoặc bấm nút "Hoàn tất Bước 2 & Tiếp tục" tại Tab 2) để mở khóa Bước 3.</div>',
+            unsafe_allow_html=True,
+        )
+        st.button(
+            "🤖 Tạo câu hỏi bằng AI (Đang khóa — cần hoàn thành Bước 2)",
+            disabled=True,
+            key="btn_locked_tab3_s2",
+        )
     else:
         num_slides = len(pages_img)
         st.session_state.quizzes = [
@@ -1332,8 +1486,26 @@ with tab_quiz:
 
 # ---------- TAB 4: ĐÓNG GÓI SCORM ----------
 with tab_export:
-    if not has_active_project:
-        st.info("👈 Vui lòng tải tệp bài giảng `.pdf` hoặc nhập gói SCORM `.zip` ở **Tab 1 – Nguồn dữ liệu** để cấu hình và đóng gói SCORM.")
+    if not step1_done:
+        st.markdown(
+            '<div class="step-gate-box">🔒 Vui lòng hoàn thành Bước 1: Tải lên tài liệu hoặc nhập gói SCORM trước khi tiếp tục.</div>',
+            unsafe_allow_html=True,
+        )
+        st.button(
+            "🚀 Đóng gói & Xuất tệp SCORM 2004 (.zip) (Đang khóa — cần hoàn thành Bước 1)",
+            disabled=True,
+            key="btn_locked_tab4_s1",
+        )
+    elif not step2_done:
+        st.markdown(
+            '<div class="step-gate-box">🔒 Vui lòng hoàn thành Bước 2 (soạn lời thuyết minh / tạo âm thanh hoặc bấm nút "Hoàn tất Bước 2 & Tiếp tục" tại Tab 2) trước khi đóng gói SCORM.</div>',
+            unsafe_allow_html=True,
+        )
+        st.button(
+            "🚀 Đóng gói & Xuất tệp SCORM 2004 (.zip) (Đang khóa — cần hoàn thành Bước 2)",
+            disabled=True,
+            key="btn_locked_tab4_s2",
+        )
     else:
         num_slides = len(pages_img)
         st.session_state.quizzes = [
@@ -1344,7 +1516,7 @@ with tab_export:
 
         with cfg_left:
             with st.container(border=True):
-                st.markdown("#### ⚙️ Cấu hình kiểm tra & Vị trí chèn trắc nghiệm")
+                st.markdown("#### 📍 Cấu hình vị trí chèn câu hỏi trắc nghiệm")
 
                 pass_percent = st.slider(
                     "Điểm đạt trắc nghiệm (%)",
@@ -1405,10 +1577,10 @@ with tab_export:
                             ),
                         )
                     else:
-                        st.caption("Chưa có câu hỏi hợp lệ nào được chọn để đưa vào gói SCORM.")
+                        st.info("Hiện không có câu hỏi nào được chọn — bài giảng sẽ xuất ở chế độ chỉ slide & thuyết minh.")
 
                     quiz_insert_mode = st.radio(
-                        "Vị trí chèn câu hỏi trong luồng trình chiếu SCORM:",
+                        "Chọn cách chèn câu hỏi vào bài giảng SCORM:",
                         options=["end", "even", "custom"],
                         format_func=lambda m: INSERT_MODE_LABELS[m],
                         key="quiz_insert_mode",
@@ -1423,19 +1595,22 @@ with tab_export:
                             ),
                         )
                         st.number_input(
-                            "Tự động chèn câu hỏi sau mỗi N trang (slide):",
+                            "Số N — Tự động chèn câu hỏi sau mỗi N slide:",
                             min_value=1,
                             max_value=max(1, num_slides),
                             step=1,
                             key="quiz_every_n_slides",
-                            help="Ví dụ N = 2 sẽ chèn câu hỏi sau Trang 2, Trang 4, Trang 6... Các câu còn dư sẽ ở cuối bài.",
+                            help="Ví dụ N = 2 sẽ chèn câu hỏi sau Slide 2, Slide 4, Slide 6... Các câu còn dư sẽ ở cuối bài.",
                         )
                     elif quiz_insert_mode == "custom":
-                        pos_c1, pos_c2 = st.columns([2.6, 1.0], vertical_alignment="bottom")
+                        st.caption(
+                            "Chọn chính xác từng câu hỏi sẽ xuất hiện sau Slide số mấy, hoặc gán nhanh theo danh sách / cả nhóm."
+                        )
+                        pos_c1, pos_c2 = st.columns([2.5, 1.0], vertical_alignment="bottom")
                         with pos_c1:
                             quick_positions_str = st.text_input(
-                                "Áp dụng nhanh vị trí trang (VD: 3, 6, 9)",
-                                placeholder="VD: 3, 6, 9",
+                                "Gán nhanh vị trí theo thứ tự câu (VD: 2, 3, 5)",
+                                placeholder="VD: 2, 3, 5",
                                 key="quick_slide_positions_input",
                             )
                         with pos_c2:
@@ -1445,18 +1620,18 @@ with tab_export:
                                     for m in re.findall(r"\d+", quick_positions_str)
                                 ]
                                 if not parsed_pos:
-                                    st.warning("Vui lòng nhập ít nhất một số thứ tự trang hợp lệ.")
+                                    st.warning("Vui lòng nhập ít nhất một số thứ tự slide hợp lệ.")
                                 else:
                                     active_indices = [
                                         i
                                         for i, q_item in enumerate(st.session_state.quizzes)
-                                        if q_item.get("included", True)
+                                        if q_item["question"].strip() and q_item.get("included", True)
                                     ]
                                     for pos_idx, q_i in enumerate(active_indices):
                                         target_s = (
                                             parsed_pos[pos_idx]
                                             if pos_idx < len(parsed_pos)
-                                            else num_slides
+                                            else parsed_pos[-1]
                                         )
                                         st.session_state.quizzes[q_i]["insert_after_slide"] = target_s
                                         st.session_state[f"q_pos_{q_i}"] = target_s
@@ -1465,7 +1640,24 @@ with tab_export:
                                     )
                                     st.rerun()
 
+                        grp_c1, grp_c2 = st.columns([2.5, 1.0], vertical_alignment="bottom")
                         slide_options = list(range(1, num_slides + 1))
+                        with grp_c1:
+                            group_target_slide = st.selectbox(
+                                "Hoặc gán toàn bộ nhóm câu hỏi đang chọn vào sau Slide:",
+                                options=slide_options,
+                                index=len(slide_options) - 1,
+                                format_func=lambda s: f"Slide {s}" + (" (Cuối bài)" if s == num_slides else ""),
+                                key="group_target_slide_select",
+                            )
+                        with grp_c2:
+                            if st.button("Gán nhóm", width="stretch", key="btn_apply_group_slide"):
+                                for q_i, q_item in enumerate(st.session_state.quizzes):
+                                    if q_item["question"].strip() and q_item.get("included", True):
+                                        q_item["insert_after_slide"] = group_target_slide
+                                        st.session_state[f"q_pos_{q_i}"] = group_target_slide
+                                st.rerun()
+
                         for q_i, q_item in enumerate(st.session_state.quizzes):
                             if not (q_item["question"].strip() and q_item.get("included", True)):
                                 continue
@@ -1476,16 +1668,17 @@ with tab_export:
                                 "..." if len(q_item["question"]) > 42 else ""
                             )
                             q_item["insert_after_slide"] = st.selectbox(
-                                f"Câu {q_i + 1}: {q_short}",
+                                f"Câu hỏi {q_i + 1}: {q_short}",
                                 options=slide_options,
                                 index=slide_options.index(cur_pos),
-                                format_func=lambda s: f"Chèn sau Trang {s}"
+                                format_func=lambda s: f"Chèn sau Slide {s}"
                                 + (" (Cuối bài)" if s == num_slides else ""),
                                 key=f"q_pos_{q_i}",
                             )
                 else:
-                    st.caption(
-                        "Hiện chưa có câu hỏi trắc nghiệm. Bài giảng sẽ đóng gói ở chế độ trình chiếu + thuyết minh."
+                    st.info(
+                        "✨ Bài giảng hiện chưa có câu hỏi trắc nghiệm (Bước 3 là tùy chọn). "
+                        "Bạn vẫn có thể bấm **Đóng gói & Xuất tệp SCORM** ngay bên phải."
                     )
 
         with cfg_right:
@@ -1541,16 +1734,11 @@ with tab_export:
                     unsafe_allow_html=True,
                 )
 
-                flow_labels = [
-                    f"Trang {s['slideIndex'] + 1}"
-                    if s["type"] == "slide"
-                    else f"📝 Câu {s['quizIndex'] + 1}"
-                    for s in preview_steps
-                ]
-                flow_preview = " → ".join(flow_labels[:24]) + (
-                    " → ..." if len(flow_labels) > 24 else ""
+                st.markdown("**🗺️ Sơ đồ xem trước thứ tự trình chiếu:**")
+                st.markdown(
+                    format_steps_preview_html(preview_steps),
+                    unsafe_allow_html=True,
                 )
-                st.caption(f"**Luồng trình chiếu dự kiến:** {flow_preview}")
 
                 st.divider()
                 if st.button(
