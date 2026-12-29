@@ -45,12 +45,21 @@ if "permanent_narrations" not in st.session_state or not isinstance(
     st.session_state["permanent_narrations"], dict
 ):
     st.session_state["permanent_narrations"] = {}
+if "slides" not in st.session_state or not isinstance(st.session_state["slides"], list):
+    st.session_state["slides"] = []
+st.session_state.setdefault("narr_widget_ver", 0)
 
+_cur_narr_prefix = f"ta_narr_v{st.session_state['narr_widget_ver']}_"
 for _k, _v in list(st.session_state.items()):
-    if _k.startswith("ta_narr_"):
+    if _k.startswith(_cur_narr_prefix):
         try:
-            _idx = int(_k.split("_")[-1])
-            st.session_state["permanent_narrations"][_idx] = str(_v or "")
+            _idx = int(_k[len(_cur_narr_prefix):])
+            _val_str = str(_v or "")
+            st.session_state["permanent_narrations"][_idx] = _val_str
+            while len(st.session_state["slides"]) <= _idx:
+                st.session_state["slides"].append({"narration": "", "script": ""})
+            st.session_state["slides"][_idx]["narration"] = _val_str
+            st.session_state["slides"][_idx]["script"] = _val_str
         except ValueError:
             pass
 
@@ -597,24 +606,52 @@ def _clear_quiz_widget_state():
 
 def _clear_note_widget_state():
     for k in list(st.session_state.keys()):
-        if re.match(r"^(?:note_|_ta_narration_|ta_narr_)\d+$", k):
+        if re.match(r"^(?:note_|_ta_narration_|ta_narr_)", k):
             st.session_state.pop(k, None)
+
+
+def _bump_narration_widget_version():
+    """Xóa toàn bộ widget key cũ và tăng phiên bản key để Streamlit bắt buộc nạp lại giá trị mới vào st.text_area."""
+    _clear_note_widget_state()
+    st.session_state["narr_widget_ver"] = int(st.session_state.get("narr_widget_ver", 0)) + 1
+
+
+def _ensure_slides_sync(num_slides: int):
+    target = max(0, int(num_slides))
+    if "slides" not in st.session_state or not isinstance(st.session_state["slides"], list):
+        st.session_state["slides"] = []
+    slides = st.session_state["slides"]
+    while len(slides) < target:
+        slides.append({"narration": "", "script": ""})
+    if len(slides) > target:
+        st.session_state["slides"] = slides[:target]
 
 
 def _get_slide_narration(idx: int) -> str:
     store = st.session_state.get("permanent_narrations", {})
     if isinstance(store, dict):
-        return str(store.get(idx, "") or "")
+        val = str(store.get(idx, "") or "")
+        if val:
+            return val
+    slides = st.session_state.get("slides", [])
+    if isinstance(slides, list) and 0 <= idx < len(slides) and isinstance(slides[idx], dict):
+        return str(slides[idx].get("narration") or slides[idx].get("script") or "")
     return ""
 
 
 def _set_slide_narration(idx: int, text: str, clear_widget: bool = True):
+    val = str(text or "")
     if "permanent_narrations" not in st.session_state or not isinstance(
         st.session_state["permanent_narrations"], dict
     ):
         st.session_state["permanent_narrations"] = {}
-    st.session_state["permanent_narrations"][idx] = str(text or "")
+    st.session_state["permanent_narrations"][idx] = val
+    _ensure_slides_sync(max(idx + 1, len(st.session_state.get("pages_img", []))))
+    st.session_state["slides"][idx]["narration"] = val
+    st.session_state["slides"][idx]["script"] = val
     if clear_widget:
+        cur_ver = int(st.session_state.get("narr_widget_ver", 0))
+        st.session_state.pop(f"ta_narr_v{cur_ver}_{idx}", None)
         st.session_state.pop(f"ta_narr_{idx}", None)
 
 
@@ -644,6 +681,8 @@ def _init_session_defaults():
         "pages_img": [],
         "pages_text": [],
         "permanent_narrations": {},
+        "slides": [],
+        "narr_widget_ver": 0,
         "slide_audios": {},
         "quizzes": [],
         "ref_combined_cache": "",
@@ -705,7 +744,7 @@ def _apply_pending_scorm_import():
     elif "require_audio_finish" in settings:
         st.session_state["strict_progression_cb"] = bool(settings["require_audio_finish"])
 
-    _clear_note_widget_state()
+    _bump_narration_widget_version()
     _clear_quiz_widget_state()
 
     st.session_state["pages_img"] = payload["pages_img"]
@@ -713,6 +752,9 @@ def _apply_pending_scorm_import():
     st.session_state["permanent_narrations"] = {
         i: str(n or "") for i, n in enumerate(payload["notes"])
     }
+    st.session_state["slides"] = [
+        {"narration": str(n or ""), "script": str(n or "")} for n in payload["notes"]
+    ]
     st.session_state["slide_audios"] = payload["slide_audios"]
 
     st.session_state["quizzes"] = payload["quizzes"]
@@ -1071,10 +1113,13 @@ if active_step == "step1":
                         st.session_state["pages_img"] = pages_img_new
                         st.session_state["pages_text"] = pages_text_new
                         if is_new_pdf:
-                            _clear_note_widget_state()
+                            _bump_narration_widget_version()
                             st.session_state["permanent_narrations"] = {
                                 i: "" for i in range(len(pages_img_new))
                             }
+                            st.session_state["slides"] = [
+                                {"narration": "", "script": ""} for _ in pages_img_new
+                            ]
                             st.session_state["slide_audios"] = {}
                             st.session_state["script_loaded"] = None
                             st.session_state["quizzes"] = []
@@ -1093,13 +1138,14 @@ if active_step == "step1":
                     f"({len(st.session_state['pages_img'])} trang)."
                 )
                 if st.button("✖️ Đóng bài giảng PDF hiện tại", key="btn_close_pdf_project", width="stretch"):
-                    _clear_note_widget_state()
+                    _bump_narration_widget_version()
                     _clear_quiz_widget_state()
                     st.session_state.pop("pdf_name", None)
                     st.session_state.pop("pdf_size", None)
                     st.session_state["pages_img"] = []
                     st.session_state["pages_text"] = []
                     st.session_state["permanent_narrations"] = {}
+                    st.session_state["slides"] = []
                     st.session_state["slide_audios"] = {}
                     st.session_state["project_source"] = None
                     st.session_state["quizzes"] = []
@@ -1162,11 +1208,12 @@ if active_step == "step1":
                 if st.button(
                     "✖️ Đóng dự án SCORM đang mở", key="btn_close_scorm_project", width="stretch"
                 ):
-                    _clear_note_widget_state()
+                    _bump_narration_widget_version()
                     _clear_quiz_widget_state()
                     st.session_state["pages_img"] = []
                     st.session_state["pages_text"] = []
                     st.session_state["permanent_narrations"] = {}
+                    st.session_state["slides"] = []
                     st.session_state["slide_audios"] = {}
                     st.session_state["quizzes"] = []
                     st.session_state["project_source"] = None
@@ -1270,6 +1317,7 @@ elif active_step == "step2":
                                 _set_slide_narration(i, clean_note, clear_widget=True)
                                 if clean_note:
                                     filled_count += 1
+                            _bump_narration_widget_version()
                             ref_note = (
                                 f" (đã kết hợp {len(ref_combined_cache):,} ký tự tài liệu tham khảo)"
                                 if ref_combined_cache
@@ -1281,6 +1329,7 @@ elif active_step == "step2":
                             st.rerun()
                         except Exception as e:
                             if saved_in_run[0] > 0:
+                                _bump_narration_widget_version()
                                 st.warning(
                                     f"⚠️ Đã lưu an toàn **{saved_in_run[0]} trang** vừa tạo xong trước khi gặp sự cố. "
                                     "Bạn chỉ cần bấm lại nút **🤖 AI tự động viết lời thuyết minh** để tiếp tục viết bổ sung các trang còn trống."
@@ -1374,6 +1423,7 @@ elif active_step == "step2":
                                     for i, txt in enumerate(parsed_notes):
                                         if txt.strip():
                                             _set_slide_narration(i, txt.strip(), clear_widget=True)
+                                    _bump_narration_widget_version()
                                     st.session_state["script_import_done_msg"] = (
                                         f"✅ Đã nạp thành công lời giảng cho **{matched_count}/{len(pages_img)} slide** từ `{uploaded_script.name}`!"
                                     )
@@ -1438,14 +1488,15 @@ elif active_step == "step2":
                             unsafe_allow_html=True,
                         )
                 with c2:
-                    default_val = st.session_state.permanent_narrations.get(idx, "")
+                    cur_ver = int(st.session_state.get("narr_widget_ver", 0))
+                    default_val = _get_slide_narration(idx)
                     val = st.text_area(
                         f"Lời thuyết minh trang {idx + 1}",
                         value=default_val,
                         height=125,
-                        key=f"ta_narr_{idx}",
+                        key=f"ta_narr_v{cur_ver}_{idx}",
                     )
-                    st.session_state.permanent_narrations[idx] = val
+                    _set_slide_narration(idx, val, clear_widget=False)
 
                     b_col1, b_col2, b_col3 = st.columns([1.4, 1.1, 0.8])
                     with b_col1:
