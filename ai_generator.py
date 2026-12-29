@@ -29,9 +29,8 @@ _VI_STOPWORDS = {
 
 FREE_GEMINI_MODELS = [
     "gemini-2.5-flash",
-    "gemini-2.5-flash-lite",
-    "gemini-2.0-flash",
-    "gemini-2.0-flash-lite",
+    "gemini-3.5-flash-lite",
+    "gemini-2.5-pro",
 ]
 
 
@@ -311,7 +310,11 @@ def call_gemini_with_fallback(
 
     runtime_state = get_model_runtime_state()
     unavailable_models = runtime_state["unavailable_models"]
-    preferred = primary_model.strip() or runtime_state.get("preferred_model", "")
+    cached_preferred = runtime_state.get("preferred_model", "")
+    if cached_preferred and cached_preferred not in FREE_GEMINI_MODELS:
+        cached_preferred = ""
+        runtime_state["preferred_model"] = ""
+    preferred = primary_model.strip() or cached_preferred
 
     models_chain = []
     if preferred and preferred not in unavailable_models:
