@@ -463,7 +463,6 @@ def build_player_html(
       <button type="button" class="secondary" id="captionBtn" aria-pressed="false">💬 Phụ đề</button>
     </div>
     <div class="footer-right">
-      <button type="button" class="secondary" id="audioToggleBtn" onclick="toggleAudioPlay()" style="display:none;">🔊 Phát</button>
       <audio id="audioPlayer" controls preload="auto"></audio>
       <span class="brand-note">Bài giảng điện tử SCORM 2004</span>
     </div>
@@ -786,7 +785,6 @@ def build_player_html(
 
     const slideImg = document.getElementById("slideImg");
     const audioPlayer = document.getElementById("audioPlayer");
-    const audioToggleBtn = document.getElementById("audioToggleBtn");
     const startOverlay = document.getElementById("startOverlay");
     const startLessonBtn = document.getElementById("startLessonBtn");
     const startDesc = document.getElementById("startDesc");
@@ -798,26 +796,8 @@ def build_player_html(
     const quizContainer = document.getElementById("quizContainer");
     const slideSummaryBanner = document.getElementById("slideSummaryBanner");
 
-    function updateAudioBtnState() {{
-      if (!audioToggleBtn) return;
-      audioToggleBtn.textContent = audioPlayer.paused ? "🔊 Phát" : "⏸ Tạm dừng";
-    }}
-
-    function toggleAudioPlay() {{
-      if (!audioPlayer.getAttribute("src")) return;
-      if (audioPlayer.paused) {{
-        audioPlayer.play().catch(() => {{}});
-      }} else {{
-        audioPlayer.pause();
-      }}
-      updateAudioBtnState();
-    }}
-
-    audioPlayer.addEventListener("play", updateAudioBtnState);
-    audioPlayer.addEventListener("pause", updateAudioBtnState);
     audioPlayer.addEventListener("ended", () => {{
       completedAudioSteps.add(currentIndex);
-      updateAudioBtnState();
       if (currentIndex < totalSteps - 1) {{
         nextBtn.disabled = false;
         nextBtn.textContent = "Trang sau →";
@@ -947,7 +927,6 @@ def build_player_html(
         slideSummaryBanner.style.display = "none";
         audioPlayer.pause();
         audioPlayer.style.display = "none";
-        audioToggleBtn.style.display = "none";
         quizContainer.style.display = "block";
         renderQuizQuestion(item);
         const answered = quizAnswers[item.quizIndex] !== null;
@@ -970,13 +949,11 @@ def build_player_html(
 
         if (item.audio && isSafeAssetPath(item.audio)) {{
           audioPlayer.style.display = "block";
-          audioToggleBtn.style.display = "inline-block";
           audioPlayer.src = item.audio;
           audioPlayer.load();
           if (lessonStarted) {{
             audioPlayer.play().catch(() => {{}});
           }}
-          updateAudioBtnState();
           if (requireAudioFinish && !completedAudioSteps.has(currentIndex)) {{
             nextBtn.disabled = true;
             nextBtn.textContent = "⏳ Nghe hết để tiếp tục";
@@ -987,7 +964,6 @@ def build_player_html(
           audioPlayer.pause();
           audioPlayer.removeAttribute("src");
           audioPlayer.style.display = "none";
-          audioToggleBtn.style.display = "none";
           nextBtn.disabled = currentIndex === totalSteps - 1;
         }}
       }}
@@ -999,7 +975,6 @@ def build_player_html(
       if (startOverlay) startOverlay.style.display = "none";
       if (audioPlayer.getAttribute("src")) {{
         audioPlayer.play().catch(() => {{}});
-        updateAudioBtnState();
       }}
     }}
 
