@@ -401,15 +401,37 @@ def build_player_html(
   <title>{safe_title}</title>
   <style>
     * {{ box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }}
-    html, body {{ width: 100%; height: 100%; margin: 0; padding: 0; overflow: hidden; background: #0f172a; color: #f8fafc; }}
-    #player-container {{ width: 100vw; height: 100vh; display: flex; flex-direction: column; overflow: hidden; position: relative; background: #0f172a; color: #f8fafc; }}
-    #player-container.pseudo-fullscreen {{ position: fixed; inset: 0; width: 100vw; height: 100vh; z-index: 99999; }}
-    header {{ background: linear-gradient(135deg, #1e3a8a, #4c1d95); padding: 10px 20px; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #334155; flex-shrink: 0; }}
-    header h1 {{ font-size: 16px; font-weight: 600; }}
+    html, body {{ width: 100%; min-height: 100%; margin: 0; padding: 0; background: #e2e8f0; color: #0f172a; overflow-x: hidden; overflow-y: auto; }}
+    body.fs-active {{ overflow: hidden; }}
+    #player-container {{ width: calc(100% - 24px); max-width: 1024px; margin: 16px auto; border-radius: 12px; border: 1px solid #cbd5e1; box-shadow: 0 12px 32px rgba(15, 23, 42, 0.14); display: flex; flex-direction: column; overflow: hidden; position: relative; background: #ffffff; color: #0f172a; }}
+    header {{ background: linear-gradient(135deg, #1e3a8a, #4c1d95); color: #f8fafc; padding: 10px 20px; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #334155; flex-shrink: 0; }}
+    header h1 {{ font-size: 16px; font-weight: 600; color: #f8fafc; }}
     .progress-text {{ font-size: 14px; color: #cbd5e1; }}
-    main {{ flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 12px; overflow: hidden; position: relative; }}
-    main img {{ position: relative; z-index: 1; width: 100%; height: 100%; max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 8px; box-shadow: 0 10px 25px rgba(0,0,0,0.5); background: #fff; }}
-    .start-overlay {{ position: absolute; inset: 0; background: rgba(15, 23, 42, 0.92); backdrop-filter: blur(6px); display: flex; align-items: center; justify-content: center; z-index: 50; padding: 20px; }}
+    #slide-stage {{ width: 100%; height: auto; padding: 0; display: flex; align-items: center; justify-content: center; overflow: hidden; position: relative; background: #ffffff; }}
+    #slide-stage img {{ position: relative; z-index: 1; display: block; width: 100%; height: auto; max-width: 100%; object-fit: contain; background: #ffffff; }}
+    #player-container:fullscreen,
+    #player-container:-webkit-full-screen,
+    #player-container:-moz-full-screen,
+    #player-container:-ms-fullscreen,
+    :fullscreen #player-container,
+    :-webkit-full-screen #player-container,
+    #player-container.is-fullscreen {{ width: 100vw; height: 100vh; max-width: none; margin: 0; border-radius: 0; border: none; box-shadow: none; display: flex; flex-direction: column; overflow: hidden; background: #0f172a; color: #f8fafc; }}
+    #player-container.is-fullscreen {{ position: fixed; inset: 0; z-index: 99999; }}
+    #player-container:fullscreen #slide-stage,
+    #player-container:-webkit-full-screen #slide-stage,
+    #player-container:-moz-full-screen #slide-stage,
+    #player-container:-ms-fullscreen #slide-stage,
+    :fullscreen #player-container #slide-stage,
+    :-webkit-full-screen #player-container #slide-stage,
+    #player-container.is-fullscreen #slide-stage {{ flex: 1; min-height: 0; height: auto; padding: 12px; display: flex; align-items: center; justify-content: center; background: #0f172a; overflow: hidden; }}
+    #player-container:fullscreen #slide-stage img,
+    #player-container:-webkit-full-screen #slide-stage img,
+    #player-container:-moz-full-screen #slide-stage img,
+    #player-container:-ms-fullscreen #slide-stage img,
+    :fullscreen #player-container #slide-stage img,
+    :-webkit-full-screen #player-container #slide-stage img,
+    #player-container.is-fullscreen #slide-stage img {{ width: 100%; height: 100%; max-width: 100%; max-height: 100%; object-fit: contain; background: transparent; border-radius: 8px; }}
+    .start-overlay {{ position: absolute; inset: 0; background: rgba(15, 23, 42, 0.92); backdrop-filter: blur(6px); display: flex; align-items: center; justify-content: center; z-index: 50; padding: 20px; overflow-y: auto; }}
     .start-card {{ background: #1e293b; border: 1px solid #334155; border-radius: 16px; padding: 32px 28px; max-width: 480px; width: 100%; text-align: center; box-shadow: 0 20px 45px rgba(0,0,0,0.45); }}
     .start-card h2 {{ font-size: 20px; margin-bottom: 10px; color: #f8fafc; }}
     .start-card p {{ font-size: 14px; color: #cbd5e1; line-height: 1.5; margin-bottom: 22px; }}
@@ -420,7 +442,12 @@ def build_player_html(
     button.secondary.active {{ background: #059669; color: #ffffff; }}
     .slide-summary-banner {{ position: absolute; top: 18px; left: 50%; transform: translateX(-50%); background: rgba(5, 150, 105, 0.94); border: 1px solid #34d399; color: #ecfdf5; padding: 10px 18px; border-radius: 8px; max-width: 85%; font-size: 14px; font-weight: 600; text-align: center; display: none; z-index: 25; }}
     .slide-summary-banner.failed {{ background: rgba(127, 29, 29, 0.94); border-color: #ef4444; color: #fee2e2; }}
-    .quiz-container {{ background: #1e293b; padding: 26px; border-radius: 12px; max-width: 760px; width: 100%; max-height: 100%; overflow-y: auto; border: 1px solid #334155; display: none; }}
+    .quiz-container {{ background: #1e293b; color: #f8fafc; padding: 26px; margin: 24px 20px; border-radius: 12px; max-width: 760px; width: calc(100% - 40px); max-height: 100%; overflow-y: auto; border: 1px solid #334155; display: none; }}
+    #player-container:fullscreen .quiz-container,
+    #player-container:-webkit-full-screen .quiz-container,
+    :fullscreen #player-container .quiz-container,
+    :-webkit-full-screen #player-container .quiz-container,
+    #player-container.is-fullscreen .quiz-container {{ margin: 0; width: 100%; }}
     .quiz-container h2 {{ margin-bottom: 14px; font-size: 19px; color: #38bdf8; }}
     .question-text {{ font-size: 17px; font-weight: 600; line-height: 1.5; margin-bottom: 16px; color: #f8fafc; }}
     .quiz-options {{ display: flex; flex-direction: column; gap: 10px; }}
@@ -433,7 +460,7 @@ def build_player_html(
     .quiz-feedback.ok {{ background: rgba(5, 150, 105, 0.2); border: 1px solid #10b981; color: #6ee7b7; }}
     .quiz-feedback.err {{ background: rgba(220, 38, 38, 0.2); border: 1px solid #ef4444; color: #fca5a5; }}
     .quiz-result {{ margin-top: 16px; padding: 16px; border-radius: 8px; font-weight: 600; font-size: 15px; line-height: 1.5; display: none; }}
-    footer {{ background: #1e293b; padding: 10px 20px; display: flex; justify-content: space-between; align-items: center; gap: 12px; border-top: 1px solid #334155; flex-wrap: wrap; flex-shrink: 0; }}
+    footer {{ background: #1e293b; color: #f8fafc; padding: 10px 20px; display: flex; justify-content: space-between; align-items: center; gap: 12px; border-top: 1px solid #334155; flex-wrap: wrap; flex-shrink: 0; }}
     .controls {{ display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }}
     .footer-right {{ display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }}
     .brand-note {{ font-size: 12px; color: #94a3b8; }}
@@ -459,7 +486,7 @@ def build_player_html(
     <div class="progress-text" id="pageIndicator">Trang 1 / 1</div>
   </header>
 
-  <main>
+  <main id="slide-stage">
     <div class="slide-summary-banner" id="slideSummaryBanner"></div>
     <img id="slideImg" src="" alt="Trang trình chiếu" />
     <div class="caption-box" id="captionBox"></div>
@@ -1183,7 +1210,7 @@ def build_player_html(
     }}
 
     function isAnyFullscreen() {{
-      return isNativeFullscreen() || (playerContainer && playerContainer.classList.contains("pseudo-fullscreen"));
+      return isNativeFullscreen() || (playerContainer && playerContainer.classList.contains("is-fullscreen"));
     }}
 
     function updateFullscreenBtn() {{
@@ -1192,6 +1219,7 @@ def build_player_html(
       fullscreenBtn.textContent = active ? "⤢ Thoát toàn màn hình" : "⛶ Toàn màn hình";
       fullscreenBtn.classList.toggle("active", active);
       fullscreenBtn.setAttribute("aria-pressed", active ? "true" : "false");
+      document.body.classList.toggle("fs-active", active);
     }}
 
     function toggleFullscreen() {{
@@ -1208,12 +1236,12 @@ def build_player_html(
             if (p && typeof p.catch === "function") p.catch(() => {{}});
           }} catch (e) {{}}
         }}
-        playerContainer.classList.remove("pseudo-fullscreen");
+        playerContainer.classList.remove("is-fullscreen");
         updateFullscreenBtn();
         return;
       }}
-      if (playerContainer.classList.contains("pseudo-fullscreen")) {{
-        playerContainer.classList.remove("pseudo-fullscreen");
+      if (playerContainer.classList.contains("is-fullscreen")) {{
+        playerContainer.classList.remove("is-fullscreen");
         updateFullscreenBtn();
         return;
       }}
@@ -1227,16 +1255,16 @@ def build_player_html(
           const res = reqFn.call(playerContainer);
           if (res && typeof res.catch === "function") {{
             res.catch(() => {{
-              playerContainer.classList.add("pseudo-fullscreen");
+              playerContainer.classList.add("is-fullscreen");
               updateFullscreenBtn();
             }});
           }}
         }} catch (e) {{
-          playerContainer.classList.add("pseudo-fullscreen");
+          playerContainer.classList.add("is-fullscreen");
           updateFullscreenBtn();
         }}
       }} else {{
-        playerContainer.classList.add("pseudo-fullscreen");
+        playerContainer.classList.add("is-fullscreen");
         updateFullscreenBtn();
       }}
     }}
@@ -1247,7 +1275,7 @@ def build_player_html(
     ["fullscreenchange", "webkitfullscreenchange", "mozfullscreenchange", "MSFullscreenChange"].forEach(ev => {{
       document.addEventListener(ev, () => {{
         if (!isNativeFullscreen() && playerContainer) {{
-          playerContainer.classList.remove("pseudo-fullscreen");
+          playerContainer.classList.remove("is-fullscreen");
         }}
         updateFullscreenBtn();
       }});
@@ -1270,8 +1298,8 @@ def build_player_html(
       }} else if (e.key === "f" || e.key === "F") {{
         e.preventDefault();
         toggleFullscreen();
-      }} else if (e.key === "Escape" && playerContainer && playerContainer.classList.contains("pseudo-fullscreen")) {{
-        playerContainer.classList.remove("pseudo-fullscreen");
+      }} else if (e.key === "Escape" && playerContainer && playerContainer.classList.contains("is-fullscreen")) {{
+        playerContainer.classList.remove("is-fullscreen");
         updateFullscreenBtn();
       }}
     }});
