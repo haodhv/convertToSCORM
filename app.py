@@ -1,6 +1,11 @@
 import os
 import re
+import sys
 import tempfile
+
+_APP_DIR = os.path.dirname(os.path.abspath(__file__))
+if _APP_DIR not in sys.path:
+    sys.path.insert(0, _APP_DIR)
 
 import fitz  # PyMuPDF
 import streamlit as st
