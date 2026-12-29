@@ -216,14 +216,88 @@ st.markdown(
         background-color: #EFF6FF !important;
       }
 
-      /* Tabs Studio Style */
-      button[data-baseweb="tab"] {
-        font-weight: 600 !important;
-        color: #475569 !important;
-        padding: 0.55rem 1.05rem !important;
+      /* 3D Tactile Step Navigation (st.segmented_control key="active_step") */
+      .st-key-active_step [data-baseweb="button-group"],
+      .st-key-active_step [data-testid="stButtonGroup"] {
+        display: flex !important;
+        gap: 12px !important;
+        width: 100% !important;
+        background: transparent !important;
+        border: none !important;
+        box-shadow: none !important;
+        padding: 4px 2px 8px 2px !important;
       }
-      button[data-baseweb="tab"][aria-selected="true"] {
+      .st-key-active_step [data-baseweb="button-group"] > button,
+      .st-key-active_step [data-testid="stButtonGroup"] button {
+        flex: 1 1 0% !important;
+        background: linear-gradient(180deg, #FFFFFF 0%, #F1F5F9 100%) !important;
+        color: #1E293B !important;
+        border-radius: 12px !important;
+        border: 1px solid #E2E8F0 !important;
+        border-bottom: 4px solid #CBD5E1 !important;
+        box-shadow: 0 4px 10px rgba(15, 23, 42, 0.08) !important;
+        font-size: 15px !important;
+        font-weight: 700 !important;
+        padding: 12px 16px !important;
+        min-height: 50px !important;
+        margin: 0 !important;
+        transition: transform 0.15s ease, box-shadow 0.15s ease, border-color 0.15s ease !important;
+      }
+      .st-key-active_step [data-baseweb="button-group"] > button p,
+      .st-key-active_step [data-testid="stButtonGroup"] button p,
+      .st-key-active_step [data-testid="stButtonGroup"] button span {
+        font-size: 15px !important;
+        font-weight: 700 !important;
+        color: inherit !important;
+        margin: 0 !important;
+      }
+      .st-key-active_step [data-baseweb="button-group"] > button:hover,
+      .st-key-active_step [data-testid="stButtonGroup"] button:hover {
+        transform: translateY(-2px) !important;
+        border-color: #93C5FD !important;
+        border-bottom-color: #60A5FA !important;
+        box-shadow: 0 8px 16px rgba(37, 99, 235, 0.16) !important;
         color: #1D4ED8 !important;
+      }
+      .st-key-active_step [data-baseweb="button-group"] > button:active,
+      .st-key-active_step [data-testid="stButtonGroup"] button:active {
+        transform: translateY(2px) !important;
+        border-bottom-width: 2px !important;
+      }
+      .st-key-active_step button[data-testid="stBaseButton-segmented_controlActive"],
+      .st-key-active_step button[aria-pressed="true"],
+      .st-key-active_step button[aria-checked="true"] {
+        background: linear-gradient(135deg, #2563EB 0%, #7C3AED 100%) !important;
+        color: #FFFFFF !important;
+        border: 1px solid #2563EB !important;
+        border-bottom: 4px solid #1E3A8A !important;
+        box-shadow: 0 6px 16px rgba(37, 99, 235, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.3) !important;
+      }
+      .st-key-active_step button[data-testid="stBaseButton-segmented_controlActive"]:hover,
+      .st-key-active_step button[aria-pressed="true"]:hover,
+      .st-key-active_step button[aria-checked="true"]:hover {
+        color: #FFFFFF !important;
+        filter: brightness(1.06) !important;
+        transform: translateY(-2px) !important;
+        border-color: #3B82F6 !important;
+        border-bottom-color: #1E3A8A !important;
+        box-shadow: 0 8px 20px rgba(37, 99, 235, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.35) !important;
+      }
+      .st-key-active_step button[data-testid="stBaseButton-segmented_controlActive"]:active,
+      .st-key-active_step button[aria-pressed="true"]:active,
+      .st-key-active_step button[aria-checked="true"]:active {
+        transform: translateY(2px) !important;
+        border-bottom-width: 2px !important;
+      }
+      @media (max-width: 900px) {
+        .st-key-active_step [data-baseweb="button-group"],
+        .st-key-active_step [data-testid="stButtonGroup"] {
+          flex-wrap: wrap !important;
+        }
+        .st-key-active_step [data-baseweb="button-group"] > button,
+        .st-key-active_step [data-testid="stButtonGroup"] button {
+          flex: 1 1 calc(50% - 12px) !important;
+        }
       }
 
       /* Hero Banner */

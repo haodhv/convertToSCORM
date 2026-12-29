@@ -399,7 +399,9 @@ def build_player_html(
     .start-card p {{ font-size: 14px; color: #cbd5e1; line-height: 1.5; margin-bottom: 22px; }}
     .start-btn {{ background: linear-gradient(135deg, #1d4ed8, #7c3aed); color: #fff; border: none; padding: 12px 28px; border-radius: 10px; font-size: 16px; font-weight: 700; cursor: pointer; }}
     .start-btn:hover {{ filter: brightness(1.08); }}
-    .caption-box {{ position: absolute; bottom: 20px; left: 50%; transform: translateX(-50%); background: rgba(15, 23, 42, 0.92); padding: 10px 18px; border-radius: 8px; max-width: 80%; font-size: 14px; line-height: 1.5; text-align: center; border: 1px solid #334155; display: none; }}
+    .caption-box {{ position: absolute; bottom: 18px; left: 50%; transform: translateX(-50%); background: rgba(15, 23, 42, 0.88); backdrop-filter: blur(6px); color: #f8fafc; padding: 12px 18px; border-radius: 10px; max-width: 84%; width: min(760px, 88%); max-height: 28vh; overflow-y: auto; font-size: 15px; line-height: 1.55; text-align: left; border: 1px solid rgba(148, 163, 184, 0.35); box-shadow: 0 8px 24px rgba(0,0,0,0.4); white-space: pre-wrap; word-wrap: break-word; display: none; z-index: 6; }}
+    .caption-box.empty {{ text-align: center; color: #cbd5e1; font-style: italic; }}
+    button.secondary.active {{ background: #059669; color: #ffffff; }}
     .slide-summary-banner {{ position: absolute; top: 18px; left: 50%; transform: translateX(-50%); background: rgba(5, 150, 105, 0.94); border: 1px solid #34d399; color: #ecfdf5; padding: 10px 18px; border-radius: 8px; max-width: 85%; font-size: 14px; font-weight: 600; text-align: center; display: none; z-index: 5; }}
     .slide-summary-banner.failed {{ background: rgba(127, 29, 29, 0.94); border-color: #ef4444; color: #fee2e2; }}
     .quiz-container {{ background: #1e293b; padding: 26px; border-radius: 12px; max-width: 720px; width: 100%; border: 1px solid #334155; display: none; }}
@@ -458,7 +460,7 @@ def build_player_html(
     <div class="controls">
       <button type="button" id="prevBtn" onclick="changeSlide(-1)">← Trang trước</button>
       <button type="button" id="nextBtn" onclick="changeSlide(1)">Trang sau →</button>
-      <button type="button" class="secondary" id="captionBtn" onclick="toggleCaption()">Phụ đề</button>
+      <button type="button" class="secondary" id="captionBtn" aria-pressed="false">💬 Phụ đề</button>
     </div>
     <div class="footer-right">
       <button type="button" class="secondary" id="audioToggleBtn" onclick="toggleAudioPlay()" style="display:none;">🔊 Phát</button>
@@ -964,8 +966,7 @@ def build_player_html(
 
         slideImg.src = isSafeAssetPath(item.image) ? item.image : "";
         pageIndicator.textContent = `Trang ${{item.slideIndex + 1}} (Bước ${{currentIndex + 1}} / ${{totalSteps}})`;
-        captionBox.textContent = item.note || "";
-        captionBox.style.display = (showCaption && item.note) ? "block" : "none";
+        updateCaptionUI(item);
 
         if (item.audio && isSafeAssetPath(item.audio)) {{
           audioPlayer.style.display = "block";
@@ -1013,10 +1014,41 @@ def build_player_html(
       if (next >= 0 && next < totalSteps) renderStep(next);
     }}
 
+    function getSlideCaptionText(item) {{
+      if (!item || item.type !== "slide") return "";
+      const raw = item.note || item.narration || item.script || item.transcript || item.notes || "";
+      return String(raw).trim();
+    }}
+
+    function updateCaptionUI(item) {{
+      if (!captionBox || !captionBtn) return;
+      captionBtn.classList.toggle("active", showCaption);
+      captionBtn.setAttribute("aria-pressed", showCaption ? "true" : "false");
+      captionBtn.textContent = showCaption ? "💬 Phụ đề: Bật" : "💬 Phụ đề";
+
+      if (!showCaption || !item || item.type !== "slide") {{
+        captionBox.style.display = "none";
+        return;
+      }}
+      const txt = getSlideCaptionText(item);
+      if (txt) {{
+        captionBox.classList.remove("empty");
+        captionBox.textContent = txt;
+      }} else {{
+        captionBox.classList.add("empty");
+        captionBox.textContent = "Slide này không có lời thuyết minh.";
+      }}
+      captionBox.scrollTop = 0;
+      captionBox.style.display = "block";
+    }}
+
     function toggleCaption() {{
       showCaption = !showCaption;
-      const item = steps[currentIndex];
-      captionBox.style.display = (showCaption && item && item.type === "slide" && item.note) ? "block" : "none";
+      updateCaptionUI(steps[currentIndex]);
+    }}
+
+    if (captionBtn) {{
+      captionBtn.addEventListener("click", toggleCaption);
     }}
 
     window.addEventListener("load", () => {{
