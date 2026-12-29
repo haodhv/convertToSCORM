@@ -21,8 +21,10 @@ from scorm_builder import (
     parse_scorm_project_zip,
 )
 from word_exporter import (
+    create_sample_quiz_docx,
     export_notes_to_docx,
     export_quizzes_to_docx,
+    import_quizzes_from_docx,
     normalize_quiz_item,
     parse_script_file,
 )
@@ -225,17 +227,23 @@ NARRATION_STYLE_OPTIONS = [
 TTS_ENGINE_OPTIONS = [
     ("Google tiếng Việt (Miễn phí, liền mạch)", "gtts"),
     ("Tự động (Ưu tiên Microsoft, lỗi chuyển Google)", "edge_auto"),
-    ("Microsoft Edge (Miễn phí, nhiều sắc thái giọng)", "edge_only"),
+    ("Microsoft Edge TTS (edge-tts — Miễn phí, giọng Neural)", "edge_only"),
+    ("Google Translate TTS (gTTS — Miễn phí, siêu nhẹ, ổn định)", "gtts_direct"),
 ]
 
 VOICE_PROFILE_OPTIONS = [
-    ("Nữ - Tự nhiên (Google / Hoài My)", "female_std"),
-    ("Nữ - Sáng, trẻ trung (Hoài My)", "female_bright"),
-    ("Nam - Chuẩn mực (Nam Minh)", "male_std"),
-    ("Nam - Trầm ấm (Nam Minh)", "male_deep"),
+    ("Tiếng Việt: Nữ - Tự nhiên (Google / Hoài My)", "female_std"),
+    ("Tiếng Việt: Nữ - Sáng, trẻ trung (Hoài My)", "female_bright"),
+    ("Tiếng Việt: Nam - Chuẩn mực (Nam Minh)", "male_std"),
+    ("Tiếng Việt: Nam - Trầm ấm (Nam Minh)", "male_deep"),
+    ("Tiếng Anh (Mỹ): Nữ - Jenny (en-US-JennyNeural)", "en_us_jenny"),
+    ("Tiếng Anh (Mỹ): Nam - Guy (en-US-GuyNeural)", "en_us_guy"),
+    ("Tiếng Anh (Mỹ): Nữ - Aria (en-US-AriaNeural)", "en_us_aria"),
+    ("Tiếng Anh (Anh): Nữ - Sonia (en-GB-SoniaNeural)", "en_gb_sonia"),
+    ("Tiếng Anh (Anh): Nam - Ryan (en-GB-RyanNeural)", "en_gb_ryan"),
 ]
 
-SPEECH_RATE_OPTIONS = ["-20%", "-10%", "+0%", "+10%", "+20%"]
+SPEECH_RATE_OPTIONS = ["-30%", "-20%", "-10%", "+0%", "+10%", "+20%", "+30%"]
 IMG_DPI_OPTIONS = [120, 150, 200]
 
 
@@ -284,6 +292,13 @@ def _apply_pending_scorm_import():
 
     if settings.get("speech_rate") in SPEECH_RATE_OPTIONS:
         st.session_state["speech_rate_slider"] = settings["speech_rate"]
+    if "speech_pitch" in settings:
+        try:
+            st.session_state["speech_pitch_slider"] = max(
+                -20, min(20, int(settings["speech_pitch"]))
+            )
+        except (TypeError, ValueError):
+            st.session_state["speech_pitch_slider"] = 0
     if settings.get("img_dpi") in IMG_DPI_OPTIONS:
         st.session_state["img_dpi_select"] = settings["img_dpi"]
     if "pass_percent" in settings:
@@ -325,6 +340,7 @@ def _apply_pending_scorm_import():
         st.session_state.get("tts_engine_select", TTS_ENGINE_OPTIONS[0])[1],
         st.session_state.get("voice_profile_select", VOICE_PROFILE_OPTIONS[0])[1],
         st.session_state.get("speech_rate_slider", "+0%"),
+        st.session_state.get("speech_pitch_slider", 0),
     )
     st.session_state.pop("pdf_name", None)
     st.session_state.pop("pdf_size", None)
@@ -337,6 +353,7 @@ st.session_state.setdefault("add_intro_outro_cb", True)
 st.session_state.setdefault("tts_engine_select", TTS_ENGINE_OPTIONS[0])
 st.session_state.setdefault("voice_profile_select", VOICE_PROFILE_OPTIONS[0])
 st.session_state.setdefault("speech_rate_slider", "+0%")
+st.session_state.setdefault("speech_pitch_slider", 0)
 st.session_state.setdefault("img_dpi_select", 150)
 st.session_state.setdefault("pass_percent_slider", 80)
 st.session_state.setdefault("require_audio_finish_cb", False)
@@ -418,7 +435,21 @@ with st.sidebar:
         key="speech_rate_slider",
     )
 
-    current_tts_config = (tts_engine, voice_profile, speech_rate)
+    speech_pitch = st.slider(
+        "Cao độ giọng đọc (Hz — Edge TTS)",
+        min_value=-20,
+        max_value=20,
+        step=5,
+        key="speech_pitch_slider",
+        help="Điều chỉnh cao độ giọng (âm là trầm hơn, dương là cao/sáng hơn). Áp dụng cho Microsoft Edge TTS.",
+    )
+
+    if tts_engine == "gtts_direct":
+        st.caption(
+            "Google Translate TTS (gTTS) hoạt động siêu nhẹ, ổn định trên mọi mạng (tự động chọn tiếng Việt hoặc tiếng Anh theo giọng đang chọn)."
+        )
+
+    current_tts_config = (tts_engine, voice_profile, speech_rate, speech_pitch)
     if "last_tts_config" not in st.session_state:
         st.session_state.last_tts_config = current_tts_config
     elif st.session_state.last_tts_config != current_tts_config:
@@ -708,6 +739,7 @@ if has_active_project:
                         voice_profile=voice_profile,
                         rate=speech_rate,
                         engine=tts_engine,
+                        pitch_offset=speech_pitch,
                         progress_callback=lambda done, tot, idx: (
                             a_prog.progress(done / tot),
                             a_stat.text(f"Đã tạo {done}/{tot} tệp âm thanh (trang {idx + 1})..."),
@@ -753,6 +785,7 @@ if has_active_project:
                                             voice_profile=voice_profile,
                                             rate=speech_rate,
                                             engine=tts_engine,
+                                            pitch_offset=speech_pitch,
                                         )
                                         if aud_bytes:
                                             st.session_state.slide_audios[idx] = {
@@ -850,6 +883,70 @@ if has_active_project:
                     mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                     width="stretch",
                 )
+
+        with st.expander("📥 Nhập câu hỏi từ file Word (.docx) & Tải file mẫu", expanded=False):
+            imp_top1, imp_top2 = st.columns([2.4, 1.2], vertical_alignment="center")
+            with imp_top1:
+                st.caption(
+                    "Hỗ trợ định dạng `Câu 1:`, `1.`, `Bài 1:` và các phương án `A.`, `B.`, `C.`, `D.` (riêng dòng hoặc chung hàng). "
+                    "**Tô đậm (Bold)** phương án đúng; dòng `Giải thích:` bên dưới là tùy chọn."
+                )
+            with imp_top2:
+                st.download_button(
+                    label="📄 Tải file Word mẫu (.docx)",
+                    data=create_sample_quiz_docx(),
+                    file_name="Mau_cau_hoi_trac_nghiem.docx",
+                    mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    width="stretch",
+                    key="dl_sample_quiz_docx",
+                )
+
+            uploaded_quiz_docx = st.file_uploader(
+                "Chọn tệp Word (.docx) chứa danh sách câu hỏi trắc nghiệm",
+                type=["docx"],
+                key="quiz_docx_uploader",
+            )
+            imp_mode = st.radio(
+                "Chế độ nhập vào danh sách câu hỏi:",
+                options=["append", "overwrite"],
+                format_func=lambda m: (
+                    "Thêm nối tiếp vào danh sách đang có"
+                    if m == "append"
+                    else "Ghi đè toàn bộ danh sách câu hỏi cũ"
+                ),
+                horizontal=True,
+                key="quiz_docx_import_mode",
+            )
+            if uploaded_quiz_docx is not None:
+                if st.button("📥 Nhập câu hỏi từ tệp Word", type="primary", key="btn_import_quiz_docx"):
+                    try:
+                        imported_qs, imp_warnings = import_quizzes_from_docx(
+                            uploaded_quiz_docx, num_slides=num_slides
+                        )
+                        if imp_mode == "overwrite":
+                            st.session_state.quizzes = imported_qs
+                            _clear_quiz_widget_state()
+                        else:
+                            st.session_state.quizzes.extend(imported_qs)
+                        st.session_state["quiz_max_count_auto"] = True
+                        st.session_state["quiz_docx_import_msg"] = (
+                            f"✅ Đã nhập thành công **{len(imported_qs)} câu hỏi** từ `{uploaded_quiz_docx.name}` "
+                            f"({'ghi đè' if imp_mode == 'overwrite' else 'thêm nối tiếp'})."
+                        )
+                        st.session_state["quiz_docx_import_warnings"] = imp_warnings
+                        st.rerun()
+                    except ValueError as e:
+                        st.error(f"❌ Không thể nhập câu hỏi: {e}")
+                    except Exception as e:
+                        st.error(f"❌ Lỗi khi đọc tệp Word: {e}")
+
+        if "quiz_docx_import_msg" in st.session_state:
+            st.success(st.session_state.pop("quiz_docx_import_msg"))
+        if st.session_state.get("quiz_docx_import_warnings"):
+            st.warning(
+                "⚠️ Lưu ý khi nhập từ Word:\n- "
+                + "\n- ".join(st.session_state.pop("quiz_docx_import_warnings"))
+            )
 
         if st.session_state.quizzes:
             with st.container(border=True):
@@ -1104,6 +1201,7 @@ if has_active_project:
                     voice_profile=voice_profile,
                     rate=speech_rate,
                     engine=tts_engine,
+                    pitch_offset=speech_pitch,
                     progress_callback=lambda done, tot, idx: progress_bar.progress(
                         0.5 * (done / tot)
                     ),
@@ -1177,6 +1275,7 @@ if has_active_project:
                     "tts_engine": tts_engine,
                     "voice_profile": voice_profile,
                     "speech_rate": speech_rate,
+                    "speech_pitch": speech_pitch,
                     "narration_style": narration_style,
                     "add_intro_outro": add_intro_outro,
                 },

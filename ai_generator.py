@@ -558,11 +558,85 @@ async def _edge_tts_attempt(text: str, voice: str, rate: str, pitch: str, output
     await communicate.save(output_path)
 
 
-def _save_gtts_with_retry(text: str, slow: bool, output_path: str, retries: int = 2):
+VOICE_PROFILES: dict[str, dict] = {
+    "female_std": {
+        "is_male": False,
+        "edge_voice": "vi-VN-HoaiMyNeural",
+        "base_pitch_hz": 0,
+        "gtts_lang": "vi",
+        "label": "Giọng Microsoft (Hoài My - Nữ)",
+    },
+    "female_bright": {
+        "is_male": False,
+        "edge_voice": "vi-VN-HoaiMyNeural",
+        "base_pitch_hz": 10,
+        "gtts_lang": "vi",
+        "label": "Giọng Microsoft (Hoài My - Nữ sáng)",
+    },
+    "male_std": {
+        "is_male": True,
+        "edge_voice": "vi-VN-NamMinhNeural",
+        "base_pitch_hz": 0,
+        "gtts_lang": "vi",
+        "label": "Giọng Microsoft (Nam Minh - Nam)",
+    },
+    "male_deep": {
+        "is_male": True,
+        "edge_voice": "vi-VN-NamMinhNeural",
+        "base_pitch_hz": -10,
+        "gtts_lang": "vi",
+        "label": "Giọng Microsoft (Nam Minh - Nam trầm)",
+    },
+    "en_us_jenny": {
+        "is_male": False,
+        "edge_voice": "en-US-JennyNeural",
+        "base_pitch_hz": 0,
+        "gtts_lang": "en",
+        "label": "Giọng Microsoft (Jenny - Tiếng Anh Mỹ, Nữ)",
+    },
+    "en_us_guy": {
+        "is_male": True,
+        "edge_voice": "en-US-GuyNeural",
+        "base_pitch_hz": 0,
+        "gtts_lang": "en",
+        "label": "Giọng Microsoft (Guy - Tiếng Anh Mỹ, Nam)",
+    },
+    "en_us_aria": {
+        "is_male": False,
+        "edge_voice": "en-US-AriaNeural",
+        "base_pitch_hz": 0,
+        "gtts_lang": "en",
+        "label": "Giọng Microsoft (Aria - Tiếng Anh Mỹ, Nữ)",
+    },
+    "en_gb_sonia": {
+        "is_male": False,
+        "edge_voice": "en-GB-SoniaNeural",
+        "base_pitch_hz": 0,
+        "gtts_lang": "en",
+        "label": "Giọng Microsoft (Sonia - Tiếng Anh Anh, Nữ)",
+    },
+    "en_gb_ryan": {
+        "is_male": True,
+        "edge_voice": "en-GB-RyanNeural",
+        "base_pitch_hz": 0,
+        "gtts_lang": "en",
+        "label": "Giọng Microsoft (Ryan - Tiếng Anh Anh, Nam)",
+    },
+}
+
+
+def _format_pitch_hz(base_hz: int, offset_hz: int = 0) -> str:
+    total = max(-40, min(40, int(base_hz) + int(offset_hz)))
+    return f"+{total}Hz" if total >= 0 else f"{total}Hz"
+
+
+def _save_gtts_with_retry(
+    text: str, slow: bool, output_path: str, lang: str = "vi", retries: int = 2
+):
     last_err = None
     for attempt in range(retries + 1):
         try:
-            tts = gTTS(text=text, lang="vi", slow=slow)
+            tts = gTTS(text=text, lang=lang, slow=slow)
             tts.save(output_path)
             if os.path.exists(output_path) and os.path.getsize(output_path) > 0:
                 return
@@ -594,30 +668,36 @@ def generate_audio_bytes(
     voice_profile: str = "female_std",
     rate: str = "+0%",
     engine: str = "gtts",
+    pitch_offset: int = 0,
 ) -> tuple[bytes, str, str]:
     clean_text = _normalize_tts_text(text)
     if not clean_text:
         return b"", "mp3", ""
 
-    profile_map = {
-        "female_std": (False, "vi-VN-HoaiMyNeural", "+0Hz", "Giọng Microsoft (Hoài My - Nữ)"),
-        "female_bright": (False, "vi-VN-HoaiMyNeural", "+10Hz", "Giọng Microsoft (Hoài My - Nữ sáng)"),
-        "male_std": (True, "vi-VN-NamMinhNeural", "+0Hz", "Giọng Microsoft (Nam Minh - Nam)"),
-        "male_deep": (True, "vi-VN-NamMinhNeural", "-10Hz", "Giọng Microsoft (Nam Minh - Nam trầm)"),
-    }
-    is_male, edge_voice, pitch, voice_label = profile_map.get(
-        voice_profile, profile_map["female_std"]
-    )
+    profile = VOICE_PROFILES.get(voice_profile, VOICE_PROFILES["female_std"])
+    is_male = profile["is_male"]
+    edge_voice = profile["edge_voice"]
+    pitch = _format_pitch_hz(profile["base_pitch_hz"], pitch_offset)
+    gtts_lang = profile["gtts_lang"]
+    voice_label = profile["label"]
 
     with tempfile.NamedTemporaryFile(delete=False, suffix=".mp3") as tmp:
         tmp_path = tmp.name
 
     try:
-        slow_flag = rate == "-20%"
+        slow_flag = rate in ("-20%", "-30%")
 
-        # Google TTS chỉ có giọng nữ chuẩn; các giọng Nam hoặc biến thể sắc thái sẽ dùng Microsoft Edge-TTS miễn phí
-        if engine == "gtts" and voice_profile == "female_std":
-            _save_gtts_with_retry(clean_text, slow_flag, tmp_path)
+        # Nguồn Google Translate TTS (gTTS) siêu nhẹ trực tiếp (hỗ trợ cả tiếng Việt & tiếng Anh)
+        if engine == "gtts_direct":
+            _save_gtts_with_retry(clean_text, slow_flag, tmp_path, lang=gtts_lang)
+            gtts_lbl = "Google Translate TTS (Tiếng Việt)" if gtts_lang == "vi" else "Google Translate TTS (Tiếng Anh)"
+            with open(tmp_path, "rb") as f:
+                return f.read(), "mp3", gtts_lbl
+
+        # Giữ nguyên hành vi mặc định: Google TTS cho giọng nữ chuẩn (khi không chỉnh cao độ);
+        # các giọng Nam, sắc thái tùy chỉnh hoặc tiếng Anh dùng Microsoft Edge-TTS miễn phí
+        if engine == "gtts" and voice_profile == "female_std" and int(pitch_offset) == 0:
+            _save_gtts_with_retry(clean_text, slow_flag, tmp_path, lang=gtts_lang)
             with open(tmp_path, "rb") as f:
                 return f.read(), "mp3", "Giọng Google (Nữ)"
 
@@ -634,9 +714,14 @@ def generate_audio_bytes(
 
         if engine == "edge_auto" and not is_male:
             try:
-                _save_gtts_with_retry(clean_text, slow_flag, tmp_path)
+                _save_gtts_with_retry(clean_text, slow_flag, tmp_path, lang=gtts_lang)
+                fallback_lbl = (
+                    "Giọng Google (Tiếng Việt - dự phòng)"
+                    if gtts_lang == "vi"
+                    else "Giọng Google (Tiếng Anh - dự phòng)"
+                )
                 with open(tmp_path, "rb") as f:
-                    return f.read(), "mp3", "Giọng Google (Nữ - dự phòng)"
+                    return f.read(), "mp3", fallback_lbl
             except Exception as gtts_err:
                 raise RuntimeError(
                     f"Không thể tạo âm thanh (Giọng Microsoft: {last_err}; {gtts_err})"
@@ -660,6 +745,7 @@ def generate_audio_batch(
     engine: str,
     max_workers: int = 4,
     progress_callback=None,
+    pitch_offset: int = 0,
 ) -> tuple[dict[int, tuple[bytes, str, str]], list[str]]:
     if not items:
         return {}, []
@@ -677,6 +763,7 @@ def generate_audio_batch(
                 voice_profile=voice_profile,
                 rate=rate,
                 engine=engine,
+                pitch_offset=pitch_offset,
             ): idx
             for idx, txt in items
         }
