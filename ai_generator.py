@@ -370,6 +370,7 @@ def call_gemini_with_fallback(
     temperature: float = 0.45,
     status_callback=None,
     system_instruction: str = "",
+    retry_delays: tuple[int, ...] = (3, 6, 10),
 ) -> tuple[str, str]:
     if not api_keys:
         raise RuntimeError("Chưa có Gemini API Key nào được cấu hình.")
@@ -395,6 +396,7 @@ def call_gemini_with_fallback(
     invalid_keys = set()
     last_error = None
     saw_quota_err = False
+    saw_overload_err = False
     saw_token_err = False
 
     for model_name in models_chain:
@@ -403,41 +405,68 @@ def call_gemini_with_fallback(
             if api_key in invalid_keys:
                 continue
             client = get_genai_client(api_key)
-            try:
-                cfg_kwargs = {
-                    "response_mime_type": "application/json",
-                    "temperature": temperature,
-                }
-                if system_instruction:
-                    cfg_kwargs["system_instruction"] = system_instruction
-                response = client.models.generate_content(
-                    model=model_name,
-                    contents=prompt,
-                    config=types.GenerateContentConfig(**cfg_kwargs),
-                )
-                if response and response.text:
-                    runtime_state["preferred_model"] = model_name
-                    return _clean_json_text(response.text), model_name
-                last_error = RuntimeError(f"Model {model_name} trả về phản hồi rỗng.")
-            except Exception as e:
-                last_error = e
-                err_str = str(e).lower()
-                if any(
-                    k in err_str
-                    for k in ["api_key_invalid", "invalid api key", "permission_denied", "401", "403"]
-                ):
-                    invalid_keys.add(api_key)
-                    continue
-                if any(k in err_str for k in ["404", "not_found", "not found", "is not supported"]):
-                    unavailable_models.add(model_name)
-                    model_not_found = True
+            max_attempts = 1 + len(retry_delays)
+            for attempt in range(max_attempts):
+                try:
+                    cfg_kwargs = {
+                        "response_mime_type": "application/json",
+                        "temperature": temperature,
+                    }
+                    if system_instruction:
+                        cfg_kwargs["system_instruction"] = system_instruction
+                    response = client.models.generate_content(
+                        model=model_name,
+                        contents=prompt,
+                        config=types.GenerateContentConfig(**cfg_kwargs),
+                    )
+                    if response and response.text:
+                        runtime_state["preferred_model"] = model_name
+                        return _clean_json_text(response.text), model_name
+                    last_error = RuntimeError(f"Model {model_name} trả về phản hồi rỗng.")
                     break
-                if any(k in err_str for k in ["429", "quota", "resource_exhausted", "rate limit"]):
-                    saw_quota_err = True
-                    continue
-                if any(k in err_str for k in ["token", "context length", "too large", "exceeds"]):
-                    saw_token_err = True
-                    continue
+                except Exception as e:
+                    last_error = e
+                    err_str = str(e).lower()
+                    if any(
+                        k in err_str
+                        for k in ["api_key_invalid", "invalid api key", "permission_denied", "401", "403"]
+                    ):
+                        invalid_keys.add(api_key)
+                        break
+                    if any(k in err_str for k in ["404", "not_found", "not found", "is not supported"]):
+                        unavailable_models.add(model_name)
+                        model_not_found = True
+                        break
+                    if any(k in err_str for k in ["token", "context length", "too large", "exceeds"]):
+                        saw_token_err = True
+                        break
+                    is_503 = any(
+                        k in err_str
+                        for k in ["503", "unavailable", "high demand", "overloaded", "temporarily unavailable"]
+                    )
+                    is_429 = any(
+                        k in err_str
+                        for k in ["429", "quota", "resource_exhausted", "rate limit"]
+                    )
+                    if is_503 or is_429:
+                        if is_503:
+                            saw_overload_err = True
+                        if is_429:
+                            saw_quota_err = True
+                        if attempt < len(retry_delays):
+                            delay = retry_delays[attempt]
+                            if status_callback:
+                                code_lbl = "503 quá tải" if is_503 else "429 giới hạn tốc độ"
+                                status_callback(
+                                    f"⏳ {model_name} gặp lỗi {code_lbl}, tự động thử lại sau {delay}s "
+                                    f"(lần {attempt + 1}/{len(retry_delays)})..."
+                                )
+                            time.sleep(delay)
+                            continue
+                        break
+                    break
+            if model_not_found:
+                break
         if model_not_found:
             continue
 
@@ -446,8 +475,12 @@ def call_gemini_with_fallback(
         raise RuntimeError(f"Khóa API Gemini không hợp lệ hoặc không có quyền truy cập ({safe_detail}).")
     if saw_token_err:
         raise RuntimeError(f"Nội dung gửi lên vượt quá giới hạn token của model Gemini ({safe_detail}).")
+    if saw_overload_err:
+        raise RuntimeError(
+            f"Máy chủ Gemini đang quá tải tạm thời (503 UNAVAILABLE) sau khi đã thử lại và chuyển model dự phòng ({safe_detail})."
+        )
     if saw_quota_err:
-        raise RuntimeError(f"Đã hết hạn mức (quota) gọi Gemini API, vui lòng thử lại sau hoặc nhập khóa cá nhân ({safe_detail}).")
+        raise RuntimeError(f"Đã hết hạn mức (quota/429) gọi Gemini API, vui lòng thử lại sau hoặc nhập khóa cá nhân ({safe_detail}).")
     raise RuntimeError(f"Không thể nhận phản hồi từ Gemini AI: {safe_detail}")
 
 
@@ -465,6 +498,9 @@ def generate_ai_narrations(
     progress_callback=None,
     slide_images: list[bytes] | None = None,
     detail_level: str = "standard",
+    existing_notes: list[str] | None = None,
+    only_missing: bool = False,
+    batch_callback=None,
 ) -> tuple[list[str], set[str]]:
     if not slide_texts:
         return [], set()
@@ -477,6 +513,23 @@ def generate_ai_narrations(
             "Vui lòng tải thêm tài liệu tham khảo (PDF/Word/TXT) hoặc nhập lời giảng từ file Word."
         )
 
+    total_slides = len(slide_texts)
+    results = [
+        str(existing_notes[i]).strip() if (existing_notes and i < len(existing_notes)) else ""
+        for i in range(total_slides)
+    ]
+
+    if only_missing and existing_notes is not None:
+        target_indices = [i for i in range(total_slides) if not results[i]]
+    else:
+        results = [""] * total_slides
+        target_indices = list(range(total_slides))
+
+    if not target_indices:
+        if progress_callback:
+            progress_callback(1.0, "✅ Tất cả các trang đã có lời thuyết minh!")
+        return results, set()
+
     detail_key = detail_level if detail_level in DETAIL_LEVEL_INSTRUCTIONS else "standard"
     detail_rule = DETAIL_LEVEL_INSTRUCTIONS[detail_key]
 
@@ -486,17 +539,19 @@ def generate_ai_narrations(
         if slide_images
         else []
     )
+    use_full_cache = len(target_indices) == total_slides
     cache_key = "narr_" + _make_content_hash(
         slide_texts, ref_text, style_instruction, add_intro_outro, img_sig, detail_key
     )
-    cached = cache.get(cache_key)
-    if cached:
-        if progress_callback:
-            progress_callback(1.0, "✅ Hoàn tất tạo lời thuyết minh AI!")
-        return list(cached["results"]), set(cached["used_models"])
+    if use_full_cache:
+        cached = cache.get(cache_key)
+        if cached:
+            if batch_callback:
+                batch_callback({i: cached["results"][i] for i in range(total_slides)}, "cache")
+            if progress_callback:
+                progress_callback(1.0, "✅ Hoàn tất tạo lời thuyết minh AI!")
+            return list(cached["results"]), set(cached["used_models"])
 
-    total_slides = len(slide_texts)
-    results = [""] * total_slides
     used_models = set()
     batch_size = 8
     clean_ref = ref_text.strip()
@@ -504,16 +559,19 @@ def generate_ai_narrations(
     ref_chunks = _build_ref_chunks(clean_ref, chunk_size=800) if (clean_ref and not is_short_ref) else []
     ref_outline = _extract_ref_outline(clean_ref) if (clean_ref and not is_short_ref) else ""
 
-    for start_idx in range(0, total_slides, batch_size):
-        end_idx = min(start_idx + batch_size, total_slides)
+    total_targets = len(target_indices)
+    for b_start in range(0, total_targets, batch_size):
+        batch_indices = target_indices[b_start : b_start + batch_size]
+        first_page_num = batch_indices[0] + 1
+        last_page_num = batch_indices[-1] + 1
         if progress_callback:
             progress_callback(
-                start_idx / total_slides,
-                f"🤖 AI đang đối chiếu tài liệu & soạn lời giảng trang {start_idx + 1} đến {end_idx}/{total_slides}...",
+                b_start / total_targets,
+                f"🤖 AI đang đối chiếu tài liệu & soạn lời giảng trang {first_page_num} đến {last_page_num}/{total_slides}...",
             )
 
         slides_payload = []
-        for idx in range(start_idx, end_idx):
+        for idx in batch_indices:
             raw_s = slide_texts[idx].strip()
             matched_ref = _search_ref_for_slide(raw_s, ref_chunks, max_chars=5000) if ref_chunks else ""
             slide_entry = {
@@ -551,9 +609,9 @@ def generate_ai_narrations(
 
         intro_outro_rule = ""
         if add_intro_outro:
-            if start_idx == 0:
+            if 0 in batch_indices:
                 intro_outro_rule += "- Riêng Slide 1: mở đầu bằng lời chào thân thiện tới người học và giới thiệu tên bài học (khoảng 60–100 từ) theo đúng nội dung Slide 1.\n"
-            if end_idx == total_slides:
+            if (total_slides - 1) in batch_indices:
                 intro_outro_rule += f"- Riêng Slide {total_slides}: tóm tắt thông điệp cốt lõi có trên bài giảng và gửi lời cảm ơn người học (khoảng 60–100 từ).\n"
 
         prompt = f"""Bạn là giảng viên đại học Việt Nam đang biên soạn lời thuyết minh (kịch bản đọc audio TTS) cho bài giảng điện tử E-Learning gồm {total_slides} slide.
@@ -584,7 +642,7 @@ DANH SÁCH CÁC SLIDE CẦN BIÊN SOẠN:
         if slide_images and hasattr(types, "Part") and hasattr(types.Part, "from_bytes"):
             multimodal_parts: list = [prompt]
             attached_img_count = 0
-            for idx in range(start_idx, end_idx):
+            for idx in batch_indices:
                 if attached_img_count >= 6:
                     break
                 raw_s = slide_texts[idx].strip()
@@ -604,7 +662,7 @@ DANH SÁCH CÁC SLIDE CẦN BIÊN SOẠN:
             api_keys=api_keys,
             prompt=request_contents,
             temperature=0.15,
-            status_callback=lambda msg: progress_callback(start_idx / total_slides, msg) if progress_callback else None,
+            status_callback=lambda msg, p=b_start / total_targets: progress_callback(p, msg) if progress_callback else None,
             system_instruction=GROUNDING_SYSTEM_INSTRUCTION,
         )
         used_models.add(actual_model)
@@ -612,7 +670,9 @@ DANH SÁCH CÁC SLIDE CẦN BIÊN SOẠN:
         try:
             parsed = json.loads(raw_json)
         except json.JSONDecodeError as e:
-            raise RuntimeError(f"Phản hồi JSON từ Gemini AI không hợp lệ ở trang {start_idx + 1}-{end_idx}: {e}") from e
+            raise RuntimeError(
+                f"Phản hồi JSON từ Gemini AI không hợp lệ ở trang {first_page_num}-{last_page_num}: {e}"
+            ) from e
         if isinstance(parsed, dict):
             list_val = next((v for v in parsed.values() if isinstance(v, list)), None)
             if list_val is not None:
@@ -620,21 +680,28 @@ DANH SÁCH CÁC SLIDE CẦN BIÊN SOẠN:
             else:
                 parsed = [{"slide_number": k, "narration": v} for k, v in parsed.items()]
 
+        batch_updates: dict[int, str] = {}
         if isinstance(parsed, list):
             for seq_idx, item in enumerate(parsed):
                 if not isinstance(item, dict):
                     continue
-                raw_num = str(item.get("slide_number", item.get("slide", start_idx + seq_idx + 1)))
+                fallback_num = batch_indices[seq_idx] + 1 if seq_idx < len(batch_indices) else (batch_indices[-1] + 1)
+                raw_num = str(item.get("slide_number", item.get("slide", fallback_num)))
                 m_num = re.search(r"\d+", raw_num)
-                s_num = (int(m_num.group(0)) - 1) if m_num else (start_idx + seq_idx)
+                s_num = (int(m_num.group(0)) - 1) if m_num else (fallback_num - 1)
                 narr = str(item.get("narration", item.get("text", item.get("content", "")))).strip()
                 if 0 <= s_num < total_slides and narr:
                     results[s_num] = narr
+                    batch_updates[s_num] = narr
+
+        if batch_updates and batch_callback:
+            batch_callback(batch_updates, actual_model)
 
     if not any(r.strip() for r in results):
         raise RuntimeError("Gemini AI không tạo được lời thuyết minh cho trang nào. Vui lòng thử lại.")
 
-    _cache_set(cache, cache_key, {"results": list(results), "used_models": list(used_models)})
+    if all(r.strip() for r in results):
+        _cache_set(cache, cache_key, {"results": list(results), "used_models": list(used_models)})
 
     if progress_callback:
         progress_callback(1.0, "✅ Hoàn tất tạo lời thuyết minh AI!")

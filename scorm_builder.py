@@ -18,6 +18,7 @@ ALLOWED_AUDIO_EXTS = {".mp3", ".wav", ".ogg", ".m4a"}
 ALLOWED_SETTINGS_KEYS = {
     "pass_percent",
     "require_audio_finish",
+    "strict_progression",
     "img_dpi",
     "tts_engine",
     "voice_profile",
@@ -380,11 +381,14 @@ def build_player_html(
     steps: list[dict],
     pass_percent: int,
     require_audio_finish: bool = False,
+    strict_progression: bool | None = None,
 ) -> str:
+    strict_flag = bool(require_audio_finish) if strict_progression is None else bool(strict_progression)
     scorm_payload = {
         "steps": steps,
         "passPercent": int(pass_percent),
-        "requireAudioFinish": bool(require_audio_finish),
+        "requireAudioFinish": strict_flag,
+        "strictProgression": strict_flag,
     }
     scorm_data_json = _safe_json_for_script(scorm_payload)
     safe_title = html.escape(title, quote=True)
@@ -397,24 +401,26 @@ def build_player_html(
   <title>{safe_title}</title>
   <style>
     * {{ box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }}
-    body {{ background: #0f172a; color: #f8fafc; display: flex; flex-direction: column; height: 100vh; overflow: hidden; }}
-    header {{ background: linear-gradient(135deg, #1e3a8a, #4c1d95); padding: 12px 20px; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #334155; }}
+    html, body {{ width: 100%; height: 100%; margin: 0; padding: 0; overflow: hidden; background: #0f172a; color: #f8fafc; }}
+    #player-container {{ width: 100vw; height: 100vh; display: flex; flex-direction: column; overflow: hidden; position: relative; background: #0f172a; color: #f8fafc; }}
+    #player-container.pseudo-fullscreen {{ position: fixed; inset: 0; width: 100vw; height: 100vh; z-index: 99999; }}
+    header {{ background: linear-gradient(135deg, #1e3a8a, #4c1d95); padding: 10px 20px; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #334155; flex-shrink: 0; }}
     header h1 {{ font-size: 16px; font-weight: 600; }}
     .progress-text {{ font-size: 14px; color: #cbd5e1; }}
-    main {{ flex: 1; display: flex; align-items: center; justify-content: center; padding: 16px; overflow-y: auto; position: relative; }}
-    main img {{ position: relative; z-index: 1; max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 8px; box-shadow: 0 10px 25px rgba(0,0,0,0.5); background: #fff; }}
-    .start-overlay {{ position: fixed; inset: 0; background: rgba(15, 23, 42, 0.92); backdrop-filter: blur(6px); display: flex; align-items: center; justify-content: center; z-index: 50; padding: 20px; }}
+    main {{ flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 12px; overflow: hidden; position: relative; }}
+    main img {{ position: relative; z-index: 1; width: 100%; height: 100%; max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 8px; box-shadow: 0 10px 25px rgba(0,0,0,0.5); background: #fff; }}
+    .start-overlay {{ position: absolute; inset: 0; background: rgba(15, 23, 42, 0.92); backdrop-filter: blur(6px); display: flex; align-items: center; justify-content: center; z-index: 50; padding: 20px; }}
     .start-card {{ background: #1e293b; border: 1px solid #334155; border-radius: 16px; padding: 32px 28px; max-width: 480px; width: 100%; text-align: center; box-shadow: 0 20px 45px rgba(0,0,0,0.45); }}
     .start-card h2 {{ font-size: 20px; margin-bottom: 10px; color: #f8fafc; }}
     .start-card p {{ font-size: 14px; color: #cbd5e1; line-height: 1.5; margin-bottom: 22px; }}
     .start-btn {{ background: linear-gradient(135deg, #1d4ed8, #7c3aed); color: #fff; border: none; padding: 12px 28px; border-radius: 10px; font-size: 16px; font-weight: 700; cursor: pointer; }}
     .start-btn:hover {{ filter: brightness(1.08); }}
-    .caption-box {{ position: fixed; bottom: 72px; left: 50%; transform: translateX(-50%); background: rgba(15, 23, 42, 0.90); backdrop-filter: blur(6px); color: #f8fafc; padding: 12px 20px; border-radius: 10px; max-width: 86%; width: min(820px, 90vw); max-height: 28vh; overflow-y: auto; font-size: 15px; line-height: 1.58; text-align: left; border: 1px solid rgba(148, 163, 184, 0.4); box-shadow: 0 10px 28px rgba(0,0,0,0.5); white-space: pre-wrap; word-wrap: break-word; display: none; z-index: 30; }}
+    .caption-box {{ position: absolute; bottom: 14px; left: 50%; transform: translateX(-50%); background: rgba(15, 23, 42, 0.90); backdrop-filter: blur(6px); color: #f8fafc; padding: 12px 20px; border-radius: 10px; max-width: 88%; width: min(860px, 92%); max-height: 28vh; overflow-y: auto; font-size: 15px; line-height: 1.58; text-align: left; border: 1px solid rgba(148, 163, 184, 0.4); box-shadow: 0 10px 28px rgba(0,0,0,0.5); white-space: pre-wrap; word-wrap: break-word; display: none; z-index: 30; }}
     .caption-box.empty {{ text-align: center; color: #cbd5e1; font-style: italic; }}
     button.secondary.active {{ background: #059669; color: #ffffff; }}
-    .slide-summary-banner {{ position: absolute; top: 18px; left: 50%; transform: translateX(-50%); background: rgba(5, 150, 105, 0.94); border: 1px solid #34d399; color: #ecfdf5; padding: 10px 18px; border-radius: 8px; max-width: 85%; font-size: 14px; font-weight: 600; text-align: center; display: none; z-index: 5; }}
+    .slide-summary-banner {{ position: absolute; top: 18px; left: 50%; transform: translateX(-50%); background: rgba(5, 150, 105, 0.94); border: 1px solid #34d399; color: #ecfdf5; padding: 10px 18px; border-radius: 8px; max-width: 85%; font-size: 14px; font-weight: 600; text-align: center; display: none; z-index: 25; }}
     .slide-summary-banner.failed {{ background: rgba(127, 29, 29, 0.94); border-color: #ef4444; color: #fee2e2; }}
-    .quiz-container {{ background: #1e293b; padding: 26px; border-radius: 12px; max-width: 720px; width: 100%; border: 1px solid #334155; display: none; }}
+    .quiz-container {{ background: #1e293b; padding: 26px; border-radius: 12px; max-width: 760px; width: 100%; max-height: 100%; overflow-y: auto; border: 1px solid #334155; display: none; }}
     .quiz-container h2 {{ margin-bottom: 14px; font-size: 19px; color: #38bdf8; }}
     .question-text {{ font-size: 17px; font-weight: 600; line-height: 1.5; margin-bottom: 16px; color: #f8fafc; }}
     .quiz-options {{ display: flex; flex-direction: column; gap: 10px; }}
@@ -427,7 +433,7 @@ def build_player_html(
     .quiz-feedback.ok {{ background: rgba(5, 150, 105, 0.2); border: 1px solid #10b981; color: #6ee7b7; }}
     .quiz-feedback.err {{ background: rgba(220, 38, 38, 0.2); border: 1px solid #ef4444; color: #fca5a5; }}
     .quiz-result {{ margin-top: 16px; padding: 16px; border-radius: 8px; font-weight: 600; font-size: 15px; line-height: 1.5; display: none; }}
-    footer {{ background: #1e293b; padding: 10px 20px; display: flex; justify-content: space-between; align-items: center; gap: 12px; border-top: 1px solid #334155; flex-wrap: wrap; }}
+    footer {{ background: #1e293b; padding: 10px 20px; display: flex; justify-content: space-between; align-items: center; gap: 12px; border-top: 1px solid #334155; flex-wrap: wrap; flex-shrink: 0; }}
     .controls {{ display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }}
     .footer-right {{ display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }}
     .brand-note {{ font-size: 12px; color: #94a3b8; }}
@@ -439,6 +445,7 @@ def build_player_html(
   </style>
 </head>
 <body>
+  <div id="player-container">
   <div class="start-overlay" id="startOverlay">
     <div class="start-card">
       <h2>🎓 {safe_title}</h2>
@@ -471,12 +478,14 @@ def build_player_html(
       <button type="button" id="prevBtn" onclick="changeSlide(-1)">← Trang trước</button>
       <button type="button" id="nextBtn" onclick="changeSlide(1)">Trang sau →</button>
       <button type="button" class="secondary" id="captionBtn" aria-pressed="false">💬 Phụ đề</button>
+      <button type="button" class="secondary" id="fullscreenBtn" title="Phím tắt: F">⛶ Toàn màn hình</button>
     </div>
     <div class="footer-right">
       <audio id="audioPlayer" controls preload="auto"></audio>
       <span class="brand-note">Bài giảng điện tử SCORM 2004</span>
     </div>
   </footer>
+  </div>
 
   <script type="application/json" id="scorm-data">{scorm_data_json}</script>
   <script>
@@ -493,7 +502,13 @@ def build_player_html(
 
     const steps = Array.isArray(scormConfig.steps) ? scormConfig.steps : [];
     const passPercent = Number(scormConfig.passPercent || 80);
-    const requireAudioFinish = Boolean(scormConfig.requireAudioFinish);
+    const strictProgression = Boolean(
+      scormConfig.strictProgression !== undefined
+        ? scormConfig.strictProgression
+        : scormConfig.requireAudioFinish
+    );
+    const requireAudioFinish = strictProgression;
+    const MIN_READ_SECONDS = 5;
     const totalSteps = steps.length;
     const quizSteps = steps.filter(s => s.type === "quiz");
     const totalQuizzes = quizSteps.length;
@@ -501,14 +516,17 @@ def build_player_html(
 
     let currentIndex = 0;
     let maxVisited = 0;
+    let highestCompletedStep = -1;
     let showCaption = true;
     let userToggledCaption = false;
     let scormTerminated = false;
     let lessonFinished = false;
     let lessonStarted = false;
     let autoAdvanceTimer = null;
+    let readCountdownTimer = null;
+    let maxReachedTime = 0;
     const quizAnswers = new Array(totalQuizzes).fill(null);
-    const completedAudioSteps = new Set();
+    const completedSteps = new Set();
 
     let scormAPI = null;
     let scormVersion = null; // "2004" | "1.2" | null
@@ -615,9 +633,16 @@ def build_player_html(
                 }}
               }});
             }}
+            if (typeof saved.h === "number" && saved.h >= 0 && saved.h < totalSteps) {{
+              highestCompletedStep = saved.h;
+              for (let k = 0; k <= highestCompletedStep; k++) completedSteps.add(k);
+            }}
             if (Array.isArray(saved.a)) {{
               saved.a.forEach(idx => {{
-                if (typeof idx === "number") completedAudioSteps.add(idx);
+                if (typeof idx === "number" && idx >= 0 && idx < totalSteps) {{
+                  completedSteps.add(idx);
+                  if (idx > highestCompletedStep) highestCompletedStep = idx;
+                }}
               }});
             }}
             if (saved.f === 1 || saved.f === true) {{
@@ -653,8 +678,9 @@ def build_player_html(
         let stateObj = {{
           c: currentIndex,
           m: maxVisited,
+          h: highestCompletedStep,
           q: quizAnswers,
-          a: Array.from(completedAudioSteps),
+          a: Array.from(completedSteps),
           f: lessonFinished ? 1 : 0,
         }};
         let serialized = JSON.stringify(stateObj);
@@ -662,6 +688,7 @@ def build_player_html(
           stateObj = {{
             c: currentIndex,
             m: maxVisited,
+            h: highestCompletedStep,
             q: quizAnswers,
             f: lessonFinished ? 1 : 0,
           }};
@@ -713,6 +740,37 @@ def build_player_html(
       scormCommit();
     }}
 
+    function isStepCompleted(idx) {{
+      return completedSteps.has(idx) || idx <= highestCompletedStep;
+    }}
+
+    function canAdvanceFrom(idx) {{
+      if (idx < 0 || idx >= totalSteps) return false;
+      const item = steps[idx];
+      if (item && item.type === "quiz") {{
+        return quizAnswers[item.quizIndex] !== null;
+      }}
+      if (!strictProgression) return true;
+      return isStepCompleted(idx);
+    }}
+
+    function canNavigateTo(targetIdx) {{
+      if (targetIdx < 0 || targetIdx >= totalSteps) return false;
+      if (!strictProgression) return true;
+      return targetIdx <= highestCompletedStep + 1;
+    }}
+
+    function markStepCompleted(idx) {{
+      if (idx < 0 || idx >= totalSteps) return;
+      completedSteps.add(idx);
+      if (idx > highestCompletedStep) highestCompletedStep = idx;
+      if (idx === currentIndex && currentIndex < totalSteps - 1) {{
+        nextBtn.disabled = false;
+        nextBtn.textContent = "Tiếp tục →";
+      }}
+      updateSlideProgress();
+    }}
+
     function isLastStepReady() {{
       if (totalSteps === 0) return false;
       if (maxVisited < totalSteps - 1) return false;
@@ -720,8 +778,8 @@ def build_player_html(
       if (lastItem.type === "quiz") {{
         return allQuizzesAnswered();
       }}
-      const audioOk = !requireAudioFinish || !lastItem.audio || completedAudioSteps.has(totalSteps - 1);
-      return audioOk && (!hasQuiz || allQuizzesAnswered());
+      const lastDone = !strictProgression || isStepCompleted(totalSteps - 1);
+      return lastDone && (!hasQuiz || allQuizzesAnswered());
     }}
 
     function updateSlideProgress() {{
@@ -804,16 +862,30 @@ def build_player_html(
     const nextBtn = document.getElementById("nextBtn");
     const captionBox = document.getElementById("captionBox");
     const captionBtn = document.getElementById("captionBtn");
+    const fullscreenBtn = document.getElementById("fullscreenBtn");
+    const playerContainer = document.getElementById("player-container");
     const quizContainer = document.getElementById("quizContainer");
     const slideSummaryBanner = document.getElementById("slideSummaryBanner");
 
-    audioPlayer.addEventListener("ended", () => {{
-      completedAudioSteps.add(currentIndex);
-      if (currentIndex < totalSteps - 1) {{
-        nextBtn.disabled = false;
-        nextBtn.textContent = "Trang sau →";
+    // Chống tua nhanh vượt quá đoạn chưa nghe khi bật chế độ học tuần tự
+    audioPlayer.addEventListener("timeupdate", () => {{
+      if (!audioPlayer.seeking && audioPlayer.currentTime > maxReachedTime) {{
+        if (audioPlayer.currentTime - maxReachedTime < 1.5 || isStepCompleted(currentIndex)) {{
+          maxReachedTime = audioPlayer.currentTime;
+        }}
       }}
-      updateSlideProgress();
+    }});
+
+    audioPlayer.addEventListener("seeking", () => {{
+      if (strictProgression && !isStepCompleted(currentIndex)) {{
+        if (audioPlayer.currentTime > maxReachedTime + 0.5) {{
+          audioPlayer.currentTime = maxReachedTime;
+        }}
+      }}
+    }});
+
+    audioPlayer.addEventListener("ended", () => {{
+      markStepCompleted(currentIndex);
     }});
 
     function renderQuizQuestion(stepItem) {{
@@ -872,6 +944,9 @@ def build_player_html(
       const stepItem = steps[currentIndex];
       renderQuizQuestion(stepItem);
 
+      completedSteps.add(currentIndex);
+      if (currentIndex > highestCompletedStep) highestCompletedStep = currentIndex;
+
       const isLastStep = currentIndex >= totalSteps - 1;
 
       if (allQuizzesAnswered()) {{
@@ -918,18 +993,47 @@ def build_player_html(
       nextBtn.disabled = true;
     }}
 
+    function clearReadCountdown() {{
+      if (readCountdownTimer) {{
+        clearInterval(readCountdownTimer);
+        readCountdownTimer = null;
+      }}
+    }}
+
+    function startReadCountdown(stepIdx) {{
+      clearReadCountdown();
+      let remaining = MIN_READ_SECONDS;
+      nextBtn.disabled = true;
+      nextBtn.textContent = `⏳ Tiếp tục (${{remaining}}s)...`;
+      readCountdownTimer = setInterval(() => {{
+        if (currentIndex !== stepIdx) {{
+          clearReadCountdown();
+          return;
+        }}
+        remaining -= 1;
+        if (remaining <= 0) {{
+          clearReadCountdown();
+          markStepCompleted(stepIdx);
+        }} else {{
+          nextBtn.textContent = `⏳ Tiếp tục (${{remaining}}s)...`;
+        }}
+      }}, 1000);
+    }}
+
     function renderStep(index) {{
       if (autoAdvanceTimer) {{
         clearTimeout(autoAdvanceTimer);
         autoAdvanceTimer = null;
       }}
+      clearReadCountdown();
       if (totalSteps === 0) return;
       currentIndex = index;
+      maxReachedTime = 0;
       if (currentIndex > maxVisited) maxVisited = currentIndex;
 
       const item = steps[currentIndex];
       prevBtn.disabled = currentIndex === 0 || (lessonFinished && item.type === "quiz");
-      nextBtn.textContent = "Trang sau →";
+      nextBtn.textContent = "Tiếp tục →";
 
       if (item.type === "quiz") {{
         slideImg.style.display = "none";
@@ -958,6 +1062,7 @@ def build_player_html(
         pageIndicator.textContent = `Trang ${{item.slideIndex + 1}} (Bước ${{currentIndex + 1}} / ${{totalSteps}})`;
         updateCaptionUI(item);
 
+        const alreadyDone = isStepCompleted(currentIndex);
         if (item.audio && isSafeAssetPath(item.audio)) {{
           audioPlayer.style.display = "block";
           audioPlayer.src = item.audio;
@@ -965,9 +1070,9 @@ def build_player_html(
           if (lessonStarted) {{
             audioPlayer.play().catch(() => {{}});
           }}
-          if (requireAudioFinish && !completedAudioSteps.has(currentIndex)) {{
+          if (strictProgression && !alreadyDone) {{
             nextBtn.disabled = true;
-            nextBtn.textContent = "⏳ Nghe hết để tiếp tục";
+            nextBtn.textContent = "⏳ Nghe hết lời giảng để tiếp tục";
           }} else {{
             nextBtn.disabled = currentIndex === totalSteps - 1;
           }}
@@ -975,7 +1080,20 @@ def build_player_html(
           audioPlayer.pause();
           audioPlayer.removeAttribute("src");
           audioPlayer.style.display = "none";
-          nextBtn.disabled = currentIndex === totalSteps - 1;
+          if (strictProgression && !alreadyDone) {{
+            if (lessonStarted) {{
+              startReadCountdown(currentIndex);
+            }} else {{
+              nextBtn.disabled = true;
+              nextBtn.textContent = `⏳ Tiếp tục (${{MIN_READ_SECONDS}}s)...`;
+            }}
+          }} else {{
+            if (!strictProgression) {{
+              completedSteps.add(currentIndex);
+              if (currentIndex > highestCompletedStep) highestCompletedStep = currentIndex;
+            }}
+            nextBtn.disabled = currentIndex === totalSteps - 1;
+          }}
         }}
       }}
       updateSlideProgress();
@@ -984,8 +1102,11 @@ def build_player_html(
     function startLesson() {{
       lessonStarted = true;
       if (startOverlay) startOverlay.style.display = "none";
+      const item = steps[currentIndex];
       if (audioPlayer.getAttribute("src")) {{
         audioPlayer.play().catch(() => {{}});
+      }} else if (item && item.type === "slide" && strictProgression && !isStepCompleted(currentIndex)) {{
+        startReadCountdown(currentIndex);
       }}
     }}
 
@@ -993,11 +1114,21 @@ def build_player_html(
       startLessonBtn.addEventListener("click", startLesson);
     }}
 
-    function changeSlide(step) {{
+    function goToStep(targetIdx) {{
+      if (!canNavigateTo(targetIdx)) return;
       lessonStarted = true;
       if (startOverlay) startOverlay.style.display = "none";
+      renderStep(targetIdx);
+    }}
+
+    function changeSlide(step) {{
+      if (step > 0 && !canAdvanceFrom(currentIndex)) return;
       const next = currentIndex + step;
-      if (next >= 0 && next < totalSteps) renderStep(next);
+      if (next >= 0 && next < totalSteps) {{
+        lessonStarted = true;
+        if (startOverlay) startOverlay.style.display = "none";
+        renderStep(next);
+      }}
     }}
 
     function getSlideCaptionText(item) {{
@@ -1042,9 +1173,113 @@ def build_player_html(
       captionBtn.addEventListener("click", toggleCaption);
     }}
 
+    function isNativeFullscreen() {{
+      return Boolean(
+        document.fullscreenElement ||
+        document.webkitFullscreenElement ||
+        document.mozFullScreenElement ||
+        document.msFullscreenElement
+      );
+    }}
+
+    function isAnyFullscreen() {{
+      return isNativeFullscreen() || (playerContainer && playerContainer.classList.contains("pseudo-fullscreen"));
+    }}
+
+    function updateFullscreenBtn() {{
+      if (!fullscreenBtn) return;
+      const active = isAnyFullscreen();
+      fullscreenBtn.textContent = active ? "⤢ Thoát toàn màn hình" : "⛶ Toàn màn hình";
+      fullscreenBtn.classList.toggle("active", active);
+      fullscreenBtn.setAttribute("aria-pressed", active ? "true" : "false");
+    }}
+
+    function toggleFullscreen() {{
+      if (!playerContainer) return;
+      if (isNativeFullscreen()) {{
+        const exitFn =
+          document.exitFullscreen ||
+          document.webkitExitFullscreen ||
+          document.mozCancelFullScreen ||
+          document.msExitFullscreen;
+        if (exitFn) {{
+          try {{
+            const p = exitFn.call(document);
+            if (p && typeof p.catch === "function") p.catch(() => {{}});
+          }} catch (e) {{}}
+        }}
+        playerContainer.classList.remove("pseudo-fullscreen");
+        updateFullscreenBtn();
+        return;
+      }}
+      if (playerContainer.classList.contains("pseudo-fullscreen")) {{
+        playerContainer.classList.remove("pseudo-fullscreen");
+        updateFullscreenBtn();
+        return;
+      }}
+      const reqFn =
+        playerContainer.requestFullscreen ||
+        playerContainer.webkitRequestFullscreen ||
+        playerContainer.mozRequestFullScreen ||
+        playerContainer.msRequestFullscreen;
+      if (reqFn) {{
+        try {{
+          const res = reqFn.call(playerContainer);
+          if (res && typeof res.catch === "function") {{
+            res.catch(() => {{
+              playerContainer.classList.add("pseudo-fullscreen");
+              updateFullscreenBtn();
+            }});
+          }}
+        }} catch (e) {{
+          playerContainer.classList.add("pseudo-fullscreen");
+          updateFullscreenBtn();
+        }}
+      }} else {{
+        playerContainer.classList.add("pseudo-fullscreen");
+        updateFullscreenBtn();
+      }}
+    }}
+
+    if (fullscreenBtn) {{
+      fullscreenBtn.addEventListener("click", toggleFullscreen);
+    }}
+    ["fullscreenchange", "webkitfullscreenchange", "mozfullscreenchange", "MSFullscreenChange"].forEach(ev => {{
+      document.addEventListener(ev, () => {{
+        if (!isNativeFullscreen() && playerContainer) {{
+          playerContainer.classList.remove("pseudo-fullscreen");
+        }}
+        updateFullscreenBtn();
+      }});
+    }});
+    document.addEventListener("keydown", (e) => {{
+      const tag = (e.target && e.target.tagName) ? e.target.tagName.toUpperCase() : "";
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (e.key === "ArrowRight" || e.key === "PageDown") {{
+        if (!canAdvanceFrom(currentIndex) || nextBtn.disabled) {{
+          e.preventDefault();
+          return;
+        }}
+        e.preventDefault();
+        changeSlide(1);
+      }} else if (e.key === "ArrowLeft" || e.key === "PageUp") {{
+        if (!prevBtn.disabled) {{
+          e.preventDefault();
+          changeSlide(-1);
+        }}
+      }} else if (e.key === "f" || e.key === "F") {{
+        e.preventDefault();
+        toggleFullscreen();
+      }} else if (e.key === "Escape" && playerContainer && playerContainer.classList.contains("pseudo-fullscreen")) {{
+        playerContainer.classList.remove("pseudo-fullscreen");
+        updateFullscreenBtn();
+      }}
+    }});
+
     window.addEventListener("load", () => {{
       initSCORM();
       renderStep(currentIndex);
+      updateFullscreenBtn();
     }});
     window.addEventListener("beforeunload", terminateSCORM);
   </script>
@@ -1067,7 +1302,9 @@ def package_scorm_zip(
     pass_percent: int,
     require_audio_finish: bool,
     settings: dict,
+    strict_progression: bool | None = None,
 ) -> io.BytesIO:
+    strict_flag = bool(require_audio_finish) if strict_progression is None else bool(strict_progression)
     scorm_steps = build_scorm_steps(
         slides_meta,
         active_scorm_quizzes,
@@ -1078,7 +1315,8 @@ def package_scorm_zip(
         lesson_title,
         scorm_steps,
         pass_percent,
-        require_audio_finish=require_audio_finish,
+        require_audio_finish=strict_flag,
+        strict_progression=strict_flag,
     )
     project_data = build_project_data(
         lesson_title=lesson_title,
