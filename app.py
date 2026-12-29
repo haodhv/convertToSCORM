@@ -444,10 +444,12 @@ TTS_ENGINE_OPTIONS = [
 ]
 
 VOICE_PROFILE_OPTIONS = [
-    ("Tiếng Việt: Nữ - Tự nhiên (Google / Hoài My)", "female_std"),
-    ("Tiếng Việt: Nữ - Sáng, trẻ trung (Hoài My)", "female_bright"),
-    ("Tiếng Việt: Nam - Chuẩn mực (Nam Minh)", "male_std"),
-    ("Tiếng Việt: Nam - Trầm ấm (Nam Minh)", "male_deep"),
+    ("[Miền Bắc] Nữ - Piper AI (Tự nhiên, Offline/ONNX)", "north_piper_female"),
+    ("[Miền Bắc] Nữ - Google TTS (Nhanh, Ổn định)", "north_gtts_female"),
+    ("[Miền Nam] Nữ - Edge TTS (Hoài My)", "female_std"),
+    ("[Miền Nam] Nữ - Edge TTS (Hoài My - Sáng, trẻ trung)", "female_bright"),
+    ("[Miền Nam] Nam - Edge TTS (Nam Minh)", "male_std"),
+    ("[Miền Nam] Nam - Edge TTS (Nam Minh - Trầm ấm)", "male_deep"),
     ("Tiếng Anh (Mỹ): Nữ - Jenny (en-US-JennyNeural)", "en_us_jenny"),
     ("Tiếng Anh (Mỹ): Nam - Guy (en-US-GuyNeural)", "en_us_guy"),
     ("Tiếng Anh (Mỹ): Nữ - Aria (en-US-AriaNeural)", "en_us_aria"),
@@ -652,7 +654,15 @@ with st.sidebar:
         key="voice_profile_select",
     )[1]
 
-    if tts_engine == "gtts" and voice_profile != "female_std":
+    if voice_profile == "north_piper_female":
+        st.caption(
+            "Piper AI chạy nhẹ trên CPU (ONNX) với giọng Nữ Miền Bắc tự nhiên; nếu máy chủ chưa tải được model sẽ tự động chuyển sang Google TTS."
+        )
+    elif voice_profile == "north_gtts_female" or tts_engine == "gtts_direct":
+        st.caption(
+            "Google TTS (gTTS) siêu nhẹ, ổn định trên mọi mạng."
+        )
+    elif tts_engine == "gtts" and voice_profile != "female_std":
         st.caption(
             "Để xuất đúng giọng Nam, sắc thái tùy chỉnh hoặc tiếng Anh, hệ thống tự động dùng Microsoft Edge TTS miễn phí."
         )
@@ -1136,27 +1146,46 @@ with tab_slides:
 
             with tb4:
                 with st.expander("📂 Nạp kịch bản Word / TXT"):
+                    st.caption(
+                        "Hỗ trợ `Slide 1:`, `Slide 1.`, `[Slide 1]`, `Trang 1:`, `1.` hoặc **bảng 2 cột** (Cột 1: số Slide, Cột 2: lời giảng)."
+                    )
                     uploaded_script = st.file_uploader(
-                        "Chọn tệp kịch bản ('Trang 1: ...' hoặc 'Slide 1: ...')",
+                        "Chọn tệp kịch bản (.docx hoặc .txt)",
                         type=["docx", "txt"],
                         key="manual_script_uploader",
                     )
                     if uploaded_script is not None:
                         script_id = f"{uploaded_script.name}_{uploaded_script.size}"
-                        if st.session_state.get("script_loaded") != script_id or st.button("🔄 Nạp lại"):
+                        reload_script = st.button("🔄 Nạp lại lời giảng", key="btn_reload_script_file")
+                        if st.session_state.get("script_loaded") != script_id or reload_script:
                             try:
                                 parsed_notes, matched_count = parse_script_file(
                                     uploaded_script, len(pages_img)
                                 )
-                                for i, txt in enumerate(parsed_notes):
-                                    st.session_state[f"note_{i}"] = txt
                                 st.session_state["script_loaded"] = script_id
-                                st.success(f"Đã nạp {matched_count}/{len(pages_img)} trang.")
+                                if matched_count > 0:
+                                    for i, txt in enumerate(parsed_notes):
+                                        if txt.strip():
+                                            st.session_state[f"note_{i}"] = txt.strip()
+                                    st.session_state["script_import_done_msg"] = (
+                                        f"✅ Đã nạp thành công lời giảng cho **{matched_count}/{len(pages_img)} slide** từ `{uploaded_script.name}`!"
+                                    )
+                                    st.rerun()
+                                else:
+                                    st.session_state["script_import_err_msg"] = (
+                                        f"⚠️ Không tìm thấy đoạn lời giảng nào khớp với {len(pages_img)} slide trong `{uploaded_script.name}`. "
+                                        "Hãy đảm bảo mỗi slide bắt đầu bằng `Slide 1:`, `[Slide 1]`, `Trang 1:`, `1.` hoặc dùng bảng 2 cột (Cột 1: Slide, Cột 2: Nội dung)."
+                                    )
+                                    st.rerun()
                             except Exception as e:
                                 st.error(f"❌ Lỗi khi đọc tệp kịch bản: {e}")
 
             if "ai_narr_done_msg" in st.session_state:
                 st.success(st.session_state.pop("ai_narr_done_msg"))
+            if "script_import_done_msg" in st.session_state:
+                st.success(st.session_state.pop("script_import_done_msg"))
+            if "script_import_err_msg" in st.session_state:
+                st.warning(st.session_state.pop("script_import_err_msg"))
 
         with st.container(border=True):
             g_col1, g_col2 = st.columns([2.6, 1.4], vertical_alignment="center")
@@ -1753,7 +1782,9 @@ with tab_export:
                     try:
                         with tempfile.TemporaryDirectory() as tmp_dir:
                             assets_dir = os.path.join(tmp_dir, "assets")
+                            media_dir = os.path.join(tmp_dir, "media")
                             os.makedirs(assets_dir, exist_ok=True)
+                            os.makedirs(media_dir, exist_ok=True)
 
                             slides_meta = []
                             project_slides_meta = []
@@ -1790,7 +1821,7 @@ with tab_export:
                             for idx, img_bytes in enumerate(pages_img):
                                 status_text.text(f"Đang đóng gói trang {idx + 1}/{total}...")
                                 img_rel = f"assets/slide_{idx + 1}.png"
-                                with open(os.path.join(tmp_dir, img_rel), "wb") as f:
+                                with open(os.path.join(assets_dir, f"slide_{idx + 1}.png"), "wb") as f:
                                     f.write(img_bytes)
                                 asset_files.append(img_rel)
 
@@ -1801,23 +1832,31 @@ with tab_export:
                                 audio_source = ""
 
                                 if saved_aud and saved_aud.get("bytes"):
-                                    audio_ext = saved_aud.get("ext", "mp3")
+                                    audio_ext = saved_aud.get("ext", "mp3").lstrip(".") or "mp3"
                                     audio_source = saved_aud.get("source", "")
-                                    audio_rel = f"assets/audio_{idx + 1}.{audio_ext}"
-                                    with open(os.path.join(tmp_dir, audio_rel), "wb") as f:
+                                    audio_rel = f"media/slide_{idx + 1}.{audio_ext}"
+                                    with open(
+                                        os.path.join(media_dir, f"slide_{idx + 1}.{audio_ext}"), "wb"
+                                    ) as f:
                                         f.write(saved_aud["bytes"])
                                     asset_files.append(audio_rel)
                                 elif idx in generated_audio_map:
                                     aud_bytes, aud_ext, used_eng = generated_audio_map[idx]
-                                    audio_ext = aud_ext
+                                    audio_ext = aud_ext.lstrip(".") or "mp3"
                                     audio_source = f"AI ({used_eng})"
-                                    audio_rel = f"assets/audio_{idx + 1}.{aud_ext}"
-                                    with open(os.path.join(tmp_dir, audio_rel), "wb") as f:
+                                    audio_rel = f"media/slide_{idx + 1}.{audio_ext}"
+                                    with open(
+                                        os.path.join(media_dir, f"slide_{idx + 1}.{audio_ext}"), "wb"
+                                    ) as f:
                                         f.write(aud_bytes)
                                     asset_files.append(audio_rel)
                                     if voice_profile.startswith("male_") and "Google" in used_eng:
                                         export_fallback_warnings.append(
                                             f"Trang {idx + 1}: Không tạo được giọng Nam nên đã chuyển sang {used_eng}."
+                                        )
+                                    elif voice_profile == "north_piper_female" and "dự phòng" in used_eng:
+                                        export_fallback_warnings.append(
+                                            f"Trang {idx + 1}: Không tải được model Piper AI nên đã chuyển sang {used_eng}."
                                         )
 
                                 slides_meta.append(

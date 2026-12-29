@@ -4,3 +4,5 @@ edge-tts
 python-docx
 gTTS
 google-genai
+piper-tts
+huggingface_hub

@@ -32,38 +32,112 @@ def normalize_quiz_item(q: dict, num_slides: int) -> dict:
     }
 
 
-def parse_script_file(uploaded_file, num_pages: int) -> tuple[list[str], int]:
-    notes = [""] * num_pages
-    uploaded_file.seek(0)
+_SCRIPT_TABLE_HEADER_RE = re.compile(
+    r"^\s*(?:stt|số|slide|trang|tiêu\s*đề|nội\s*dung|lời\s*giảng|thuyết\s*minh)\s*$",
+    re.IGNORECASE,
+)
+_SCRIPT_SLIDE_CELL_RE = re.compile(
+    r"^\s*[\[\(\*\#]*\s*(?:(?:slide|trang)\s*)?(\d+)\s*[\]\)\*\#:\.\-]*\s*$",
+    re.IGNORECASE,
+)
+_SCRIPT_LINE_HEADER_RE = re.compile(
+    r"^\s*[\[\(\*\#]*\s*(?:(?:slide|trang)\s*(\d+)\s*[\]\)\*]*\s*(?:[:\-\.\)]\s*|\s*$)|(\d+)\s*[\.\):\-]\s+)(.*)$",
+    re.IGNORECASE,
+)
 
-    if uploaded_file.name.lower().endswith(".txt"):
-        raw_text = uploaded_file.read().decode("utf-8", errors="ignore")
-    elif uploaded_file.name.lower().endswith(".docx"):
-        doc = Document(uploaded_file)
-        lines = [p.text.strip() for p in doc.paragraphs if p.text.strip()]
-        for table in doc.tables:
-            for row in table.rows:
-                row_text = " ".join(cell.text.strip() for cell in row.cells if cell.text.strip())
-                if row_text:
-                    lines.append(row_text)
-        raw_text = "\n".join(lines)
-    else:
+
+def parse_script_file(uploaded_file, num_pages: int) -> tuple[list[str], int]:
+    """Đọc kịch bản lời giảng từ file .docx hoặc .txt.
+    Hỗ trợ đa dạng định dạng: Slide 1:, Slide 1., [Slide 1], Trang 1:, 1., và cả bảng (Tables) 2 cột trong Word.
+    """
+    notes = [""] * max(0, int(num_pages))
+    if num_pages <= 0:
         return notes, 0
 
-    pattern = re.compile(r"(?:^|\n)\s*(?:Slide|Trang)\s*(\d+)\s*[:\-\.]\s*", re.IGNORECASE)
-    matches = list(pattern.finditer(raw_text))
+    if hasattr(uploaded_file, "seek"):
+        uploaded_file.seek(0)
+    raw_bytes = uploaded_file.read() if hasattr(uploaded_file, "read") else bytes(uploaded_file)
+    if not raw_bytes:
+        raise ValueError("Tệp kịch bản tải lên bị rỗng.")
+    if len(raw_bytes) > MAX_DOCX_BYTES:
+        raise ValueError("Dung lượng tệp kịch bản vượt quá giới hạn cho phép (50 MB).")
 
-    matched_count = 0
-    for i, match in enumerate(matches):
-        slide_num = int(match.group(1)) - 1
-        start_pos = match.end()
-        end_pos = matches[i + 1].start() if i + 1 < len(matches) else len(raw_text)
-        content = raw_text[start_pos:end_pos].strip()
-        if 0 <= slide_num < num_pages:
-            notes[slide_num] = content
-            if content:
-                matched_count += 1
+    file_name = getattr(uploaded_file, "name", "script.docx").lower()
+    loose_lines: list[str] = []
 
+    if file_name.endswith(".txt"):
+        raw_text = raw_bytes.decode("utf-8", errors="ignore")
+        loose_lines = raw_text.splitlines()
+    elif file_name.endswith(".docx"):
+        try:
+            doc = Document(io.BytesIO(raw_bytes))
+        except Exception as e:
+            raise ValueError(f"Không thể đọc tệp Word (.docx): {e}") from e
+
+        # 1. Đọc bảng (Tables) trước: hỗ trợ bảng 2+ cột (Cột 1: số/tên Slide, Cột 2+: lời giảng)
+        for table in doc.tables:
+            for row in table.rows:
+                cells_txt = [c.text.strip() for c in row.cells]
+                non_empty = [t for t in cells_txt if t]
+                if not non_empty:
+                    continue
+                if len(cells_txt) >= 2:
+                    first_cell = cells_txt[0]
+                    if _SCRIPT_TABLE_HEADER_RE.match(first_cell):
+                        continue
+                    m_cell = _SCRIPT_SLIDE_CELL_RE.match(first_cell)
+                    if m_cell:
+                        slide_idx = int(m_cell.group(1)) - 1
+                        body_txt = "\n".join(t for t in cells_txt[1:] if t).strip()
+                        if 0 <= slide_idx < num_pages and body_txt:
+                            notes[slide_idx] = (
+                                (notes[slide_idx] + "\n" + body_txt).strip()
+                                if notes[slide_idx]
+                                else body_txt
+                            )
+                        continue
+                # Bảng 1 cột hoặc không theo dạng [Số slide | Nội dung] -> đưa vào luồng đoạn văn
+                loose_lines.append(" ".join(non_empty))
+
+        # 2. Đọc các đoạn văn (Paragraphs)
+        for p in doc.paragraphs:
+            txt = p.text.strip()
+            if txt:
+                loose_lines.append(txt)
+    else:
+        raise ValueError("Định dạng tệp kịch bản không được hỗ trợ. Vui lòng dùng .docx hoặc .txt.")
+
+    # 3. Phân tách các đoạn văn theo tiêu đề Slide 1:, Slide 1., [Slide 1], Trang 1:, 1. ...
+    current_slide_idx: int | None = None
+    para_buffers: dict[int, list[str]] = {}
+
+    for raw_ln in loose_lines:
+        ln = raw_ln.strip()
+        if not ln:
+            continue
+        m_hdr = _SCRIPT_LINE_HEADER_RE.match(ln)
+        if m_hdr:
+            num_str = m_hdr.group(1) or m_hdr.group(2)
+            slide_idx = int(num_str) - 1
+            remainder = (m_hdr.group(3) or "").strip()
+            if 0 <= slide_idx < num_pages:
+                current_slide_idx = slide_idx
+                para_buffers.setdefault(slide_idx, [])
+                if remainder:
+                    para_buffers[slide_idx].append(remainder)
+            else:
+                current_slide_idx = None
+        elif current_slide_idx is not None:
+            para_buffers.setdefault(current_slide_idx, []).append(ln)
+
+    for s_idx, parts in para_buffers.items():
+        merged = "\n".join(parts).strip()
+        if merged and not notes[s_idx]:
+            notes[s_idx] = merged
+        elif merged and notes[s_idx] and merged not in notes[s_idx]:
+            notes[s_idx] = (notes[s_idx] + "\n" + merged).strip()
+
+    matched_count = sum(1 for n in notes if n.strip())
     return notes, matched_count
 
 

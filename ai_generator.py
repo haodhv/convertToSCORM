@@ -1,11 +1,13 @@
 import asyncio
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import hashlib
+import io
 import json
 import os
 import re
 import tempfile
 import time
+import wave
 
 from docx import Document
 import edge_tts
@@ -277,12 +279,24 @@ def build_hybrid_api_keys(user_api_key: str) -> list[str]:
     return combined
 
 
+GROUNDING_SYSTEM_INSTRUCTION = (
+    "Bạn là trợ lý biên soạn lời giảng E-Learning trung thực tuyệt đối. "
+    "QUY TẮC TỐI THƯỢNG: Chỉ được phép sử dụng duy nhất thông tin có trong nội dung Slide "
+    "và Tài liệu đính kèm được cung cấp để biên soạn lời giảng. "
+    "Tuyệt đối KHÔNG tự suy diễn, KHÔNG bổ sung kiến thức bên ngoài, KHÔNG bịa số liệu/ví dụ "
+    "và KHÔNG sử dụng thông tin trên internet không có trong tài liệu được cung cấp. "
+    "Nếu một slide ít chữ và không có thông tin tương ứng trong tài liệu, chỉ diễn đạt ngắn gọn "
+    "đúng những gì xuất hiện trên slide đó."
+)
+
+
 def call_gemini_with_fallback(
     api_keys: list[str],
     prompt: str,
     primary_model: str = "",
     temperature: float = 0.45,
     status_callback=None,
+    system_instruction: str = "",
 ) -> tuple[str, str]:
     if not api_keys:
         raise RuntimeError("Chưa có Gemini API Key nào được cấu hình.")
@@ -303,6 +317,8 @@ def call_gemini_with_fallback(
 
     invalid_keys = set()
     last_error = None
+    saw_quota_err = False
+    saw_token_err = False
 
     for model_name in models_chain:
         model_not_found = False
@@ -311,17 +327,21 @@ def call_gemini_with_fallback(
                 continue
             client = get_genai_client(api_key)
             try:
+                cfg_kwargs = {
+                    "response_mime_type": "application/json",
+                    "temperature": temperature,
+                }
+                if system_instruction:
+                    cfg_kwargs["system_instruction"] = system_instruction
                 response = client.models.generate_content(
                     model=model_name,
                     contents=prompt,
-                    config=types.GenerateContentConfig(
-                        response_mime_type="application/json",
-                        temperature=temperature,
-                    ),
+                    config=types.GenerateContentConfig(**cfg_kwargs),
                 )
                 if response and response.text:
                     runtime_state["preferred_model"] = model_name
                     return _clean_json_text(response.text), model_name
+                last_error = RuntimeError(f"Model {model_name} trả về phản hồi rỗng.")
             except Exception as e:
                 last_error = e
                 err_str = str(e).lower()
@@ -335,12 +355,23 @@ def call_gemini_with_fallback(
                     unavailable_models.add(model_name)
                     model_not_found = True
                     break
+                if any(k in err_str for k in ["429", "quota", "resource_exhausted", "rate limit"]):
+                    saw_quota_err = True
+                    continue
+                if any(k in err_str for k in ["token", "context length", "too large", "exceeds"]):
+                    saw_token_err = True
+                    continue
         if model_not_found:
             continue
 
-    raise RuntimeError(
-        f"Không thể nhận phản hồi từ Gemini AI: {_sanitize_error_msg(last_error, api_keys)}"
-    )
+    safe_detail = _sanitize_error_msg(last_error, api_keys)
+    if len(invalid_keys) == len(api_keys):
+        raise RuntimeError(f"Khóa API Gemini không hợp lệ hoặc không có quyền truy cập ({safe_detail}).")
+    if saw_token_err:
+        raise RuntimeError(f"Nội dung gửi lên vượt quá giới hạn token của model Gemini ({safe_detail}).")
+    if saw_quota_err:
+        raise RuntimeError(f"Đã hết hạn mức (quota) gọi Gemini API, vui lòng thử lại sau hoặc nhập khóa cá nhân ({safe_detail}).")
+    raise RuntimeError(f"Không thể nhận phản hồi từ Gemini AI: {safe_detail}")
 
 
 def _make_content_hash(*parts) -> str:
@@ -358,6 +389,13 @@ def generate_ai_narrations(
 ) -> tuple[list[str], set[str]]:
     if not slide_texts:
         return [], set()
+
+    has_any_slide_text = any(t.strip() for t in slide_texts)
+    if not has_any_slide_text and not ref_text.strip():
+        raise RuntimeError(
+            "Các trang Slide không có nội dung chữ (có thể là PDF dạng ảnh quét) và bạn chưa tải lên Tài liệu tham khảo. "
+            "Vui lòng tải thêm tài liệu tham khảo (PDF/Word/TXT) hoặc nhập lời giảng từ file Word."
+        )
 
     cache = get_shared_ai_cache()
     cache_key = "narr_" + _make_content_hash(slide_texts, ref_text, style_instruction, add_intro_outro)
@@ -400,25 +438,28 @@ def generate_ai_narrations(
         )
 
         if relevant_ref.strip():
-            ref_block = f"""NGUỒN TÀI LIỆU LIÊN QUAN CHÍNH THỨC (CƠ SỞ KHOA HỌC BẮT BUỘC):
+            ref_block = f"""NGUỒN TÀI LIỆU THAM KHẢO ĐÍNH KÈM (CƠ SỞ DUY NHẤT BẮT BUỘC):
 {relevant_ref}
 
-NHIỆM VỤ ĐỐI CHIẾU TỪNG SLIDE VỚI TÀI LIỆU LIÊN QUAN:
-- Mỗi phần tử trong danh sách slide có "slide_content" (ý chính trên bài giảng) và có thể kèm "matched_reference" (các đoạn trích khớp trực tiếp từ tài liệu liên quan cho riêng slide đó).
-- Hãy dựa vào từng ý chính trên "slide_content", tra cứu kỹ trong "matched_reference" và NGUỒN TÀI LIỆU LIÊN QUAN để biên soạn bản thuyết minh đầy đủ kiến thức, chính xác về mặt khoa học.
-- Bắt buộc làm rõ: khái niệm/định nghĩa chuẩn, bản chất khoa học, cơ chế/nguyên lý hoạt động, điều kiện áp dụng, quy trình các bước, số liệu và ví dụ thực tế có trong tài liệu (nếu có).
-- Tuyệt đối KHÔNG chỉ đọc lại vài gạch đầu dòng trên slide và KHÔNG suy diễn sai lệch kiến thức so với tài liệu đã cung cấp."""
+NHIỆM VỤ ĐỐI CHIẾU NGHIÊM NGẶT (STRICT GROUNDING):
+- Mỗi phần tử trong danh sách slide gồm "slide_content" (nội dung gốc trên trang chiếu) và có thể kèm "matched_reference" (đoạn trích khớp trực tiếp từ tài liệu tham khảo).
+- CHỈ ĐƯỢC PHÉP sử dụng duy nhất thông tin có trong "slide_content", "matched_reference" và NGUỒN TÀI LIỆU THAM KHẢO ĐÍNH KÈM ở trên.
+- Tuyệt đối KHÔNG tự suy diễn, KHÔNG bổ sung kiến thức bên ngoài, KHÔNG tự bịa số liệu/ví dụ hoặc lấy thông tin từ internet không có trong tài liệu.
+- Nếu ý trên slide có giải thích chi tiết trong tài liệu tham khảo thì trình bày rõ ràng, trung thực theo đúng tài liệu đó."""
         else:
-            ref_block = "Không có tài liệu liên quan đính kèm. Hãy xem nội dung từng slide là khung dàn ý chính, từ đó giảng giải đầy đủ, chuẩn xác về mặt khoa học và dễ hiểu."
+            ref_block = (
+                "Không có tài liệu tham khảo đính kèm. CHỈ ĐƯỢC PHÉP sử dụng duy nhất nội dung chữ có trên từng Slide "
+                "dưới đây để diễn đạt lại thành văn nói tự nhiên. Tuyệt đối KHÔNG tự suy diễn hay bổ sung kiến thức bên ngoài."
+            )
 
         intro_outro_rule = ""
         if add_intro_outro:
             if start_idx == 0:
-                intro_outro_rule += "- Riêng Slide 1: mở đầu bằng lời chào thân thiện tới người học và giới thiệu tên bài học.\n"
+                intro_outro_rule += "- Riêng Slide 1: mở đầu bằng lời chào thân thiện tới người học và giới thiệu tên bài học theo đúng nội dung Slide 1.\n"
             if end_idx == total_slides:
-                intro_outro_rule += f"- Riêng Slide {total_slides}: tóm tắt thông điệp cốt lõi toàn bài và gửi lời cảm ơn người học đã theo dõi.\n"
+                intro_outro_rule += f"- Riêng Slide {total_slides}: tóm tắt ngắn gọn đúng nội dung có trên slide và gửi lời cảm ơn người học đã theo dõi.\n"
 
-        prompt = f"""Bạn là giảng viên chuyên ngành đang biên soạn bản thuyết minh khoa học, đầy đủ kiến thức (kịch bản đọc audio) cho bài giảng điện tử E-Learning gồm {total_slides} slide.
+        prompt = f"""Bạn là giảng viên đang biên soạn bản thuyết minh (kịch bản đọc audio) cho bài giảng điện tử E-Learning gồm {total_slides} slide.
 
 {ref_block}
 
@@ -426,9 +467,10 @@ YÊU CẦU PHONG CÁCH GIẢNG:
 {style_instruction}
 
 QUY TẮC BẮT BUỘC:
-1. Viết bằng tiếng Việt chuẩn mực, văn nói sư phạm mạch lạc, giữ đúng thuật ngữ khoa học (nếu có công thức/ký hiệu thì diễn đạt thành lời tự nhiên để phần mềm đọc âm thanh dễ nghe).
-2. Không dùng ký tự đặc biệt (*, #, -, •) hay định dạng markdown. Viết thành câu văn hoàn chỉnh có dấu chấm, dấu phẩy ngắt nghỉ rõ ràng.
-{intro_outro_rule}3. Trả về KẾT QUẢ DUY NHẤT là một mảng JSON hợp lệ gồm các object có 2 trường: "slide_number" (số nguyên) và "narration" (chuỗi lời thuyết minh).
+1. Chỉ được phép sử dụng duy nhất thông tin có trong nội dung Slide và Tài liệu đính kèm được cung cấp dưới đây để biên soạn lời giảng. Tuyệt đối KHÔNG tự suy diễn, KHÔNG bổ sung kiến thức bên ngoài hoặc thông tin trên internet không có trong tài liệu.
+2. Viết bằng tiếng Việt chuẩn mực, văn nói mạch lạc, giữ đúng thuật ngữ có trong tài liệu (nếu có công thức/ký hiệu thì đọc thành lời tự nhiên).
+3. Không dùng ký tự đặc biệt (*, #, -, •) hay định dạng markdown. Viết thành câu văn hoàn chỉnh có dấu chấm, dấu phẩy ngắt nghỉ rõ ràng.
+{intro_outro_rule}4. Trả về KẾT QUẢ DUY NHẤT là một mảng JSON hợp lệ gồm các object có 2 trường: "slide_number" (số nguyên) và "narration" (chuỗi lời thuyết minh).
 
 DANH SÁCH CÁC SLIDE CẦN BIÊN SOẠN:
 {json.dumps(slides_payload, ensure_ascii=False)}
@@ -437,12 +479,16 @@ DANH SÁCH CÁC SLIDE CẦN BIÊN SOẠN:
         raw_json, actual_model = call_gemini_with_fallback(
             api_keys=api_keys,
             prompt=prompt,
-            temperature=0.3,
+            temperature=0.15,
             status_callback=lambda msg: progress_callback(start_idx / total_slides, msg) if progress_callback else None,
+            system_instruction=GROUNDING_SYSTEM_INSTRUCTION,
         )
         used_models.add(actual_model)
 
-        parsed = json.loads(raw_json)
+        try:
+            parsed = json.loads(raw_json)
+        except json.JSONDecodeError as e:
+            raise RuntimeError(f"Phản hồi JSON từ Gemini AI không hợp lệ ở trang {start_idx + 1}-{end_idx}: {e}") from e
         if isinstance(parsed, dict):
             list_val = next((v for v in parsed.values() if isinstance(v, list)), None)
             if list_val is not None:
@@ -461,8 +507,10 @@ DANH SÁCH CÁC SLIDE CẦN BIÊN SOẠN:
                 if 0 <= s_num < total_slides and narr:
                     results[s_num] = narr
 
-    if any(r.strip() for r in results):
-        _cache_set(cache, cache_key, {"results": list(results), "used_models": list(used_models)})
+    if not any(r.strip() for r in results):
+        raise RuntimeError("Gemini AI không tạo được lời thuyết minh cho trang nào. Vui lòng thử lại.")
+
+    _cache_set(cache, cache_key, {"results": list(results), "used_models": list(used_models)})
 
     if progress_callback:
         progress_callback(1.0, "✅ Hoàn tất tạo lời thuyết minh AI!")
@@ -566,36 +614,60 @@ async def _edge_tts_attempt(text: str, voice: str, rate: str, pitch: str, output
 
 
 VOICE_PROFILES: dict[str, dict] = {
-    "female_std": {
+    "north_piper_female": {
         "is_male": False,
+        "provider": "piper",
+        "piper_repo": "rhasspy/piper-voices",
+        "piper_model": "vi/vi_VN/vais1000/medium/vi_VN-vais1000-medium.onnx",
+        "piper_config": "vi/vi_VN/vais1000/medium/vi_VN-vais1000-medium.onnx.json",
         "edge_voice": "vi-VN-HoaiMyNeural",
         "base_pitch_hz": 0,
         "gtts_lang": "vi",
-        "label": "Giọng Microsoft (Hoài My - Nữ)",
+        "label": "[Miền Bắc] Nữ - Piper AI (ONNX)",
+    },
+    "north_gtts_female": {
+        "is_male": False,
+        "provider": "gtts",
+        "edge_voice": "vi-VN-HoaiMyNeural",
+        "base_pitch_hz": 0,
+        "gtts_lang": "vi",
+        "label": "[Miền Bắc] Nữ - Google TTS",
+    },
+    "female_std": {
+        "is_male": False,
+        "provider": "edge",
+        "edge_voice": "vi-VN-HoaiMyNeural",
+        "base_pitch_hz": 0,
+        "gtts_lang": "vi",
+        "label": "[Miền Nam] Nữ - Edge TTS (Hoài My)",
     },
     "female_bright": {
         "is_male": False,
+        "provider": "edge",
         "edge_voice": "vi-VN-HoaiMyNeural",
         "base_pitch_hz": 10,
         "gtts_lang": "vi",
-        "label": "Giọng Microsoft (Hoài My - Nữ sáng)",
+        "label": "[Miền Nam] Nữ - Edge TTS (Hoài My sáng)",
     },
     "male_std": {
         "is_male": True,
+        "provider": "edge",
         "edge_voice": "vi-VN-NamMinhNeural",
         "base_pitch_hz": 0,
         "gtts_lang": "vi",
-        "label": "Giọng Microsoft (Nam Minh - Nam)",
+        "label": "[Miền Nam] Nam - Edge TTS (Nam Minh)",
     },
     "male_deep": {
         "is_male": True,
+        "provider": "edge",
         "edge_voice": "vi-VN-NamMinhNeural",
         "base_pitch_hz": -10,
         "gtts_lang": "vi",
-        "label": "Giọng Microsoft (Nam Minh - Nam trầm)",
+        "label": "[Miền Nam] Nam - Edge TTS (Nam Minh trầm)",
     },
     "en_us_jenny": {
         "is_male": False,
+        "provider": "edge",
         "edge_voice": "en-US-JennyNeural",
         "base_pitch_hz": 0,
         "gtts_lang": "en",
@@ -603,6 +675,7 @@ VOICE_PROFILES: dict[str, dict] = {
     },
     "en_us_guy": {
         "is_male": True,
+        "provider": "edge",
         "edge_voice": "en-US-GuyNeural",
         "base_pitch_hz": 0,
         "gtts_lang": "en",
@@ -610,6 +683,7 @@ VOICE_PROFILES: dict[str, dict] = {
     },
     "en_us_aria": {
         "is_male": False,
+        "provider": "edge",
         "edge_voice": "en-US-AriaNeural",
         "base_pitch_hz": 0,
         "gtts_lang": "en",
@@ -617,6 +691,7 @@ VOICE_PROFILES: dict[str, dict] = {
     },
     "en_gb_sonia": {
         "is_male": False,
+        "provider": "edge",
         "edge_voice": "en-GB-SoniaNeural",
         "base_pitch_hz": 0,
         "gtts_lang": "en",
@@ -624,12 +699,62 @@ VOICE_PROFILES: dict[str, dict] = {
     },
     "en_gb_ryan": {
         "is_male": True,
+        "provider": "edge",
         "edge_voice": "en-GB-RyanNeural",
         "base_pitch_hz": 0,
         "gtts_lang": "en",
         "label": "Giọng Microsoft (Ryan - Tiếng Anh Anh, Nam)",
     },
 }
+
+
+def _rate_to_piper_length_scale(rate: str) -> float:
+    """Chuyển đổi chuỗi tốc độ (-30%..+30%) sang length_scale của Piper TTS."""
+    m = re.search(r"([+-]?\d+)", str(rate or "+0%"))
+    pct = int(m.group(1)) if m else 0
+    pct = max(-50, min(50, pct))
+    speed_factor = max(0.5, 1.0 + pct / 100.0)
+    return round(1.0 / speed_factor, 2)
+
+
+@st.cache_resource
+def _load_piper_voice(repo_id: str, model_file: str, config_file: str):
+    from huggingface_hub import hf_hub_download
+    from piper.voice import PiperVoice
+
+    model_path = hf_hub_download(repo_id=repo_id, filename=model_file)
+    config_path = hf_hub_download(repo_id=repo_id, filename=config_file)
+    return PiperVoice.load(model_path, config_path=config_path, use_cuda=False)
+
+
+def _synthesize_piper_wav_bytes(text: str, profile: dict, rate: str = "+0%") -> bytes:
+    """Sinh âm thanh WAV chuẩn từ Piper TTS ONNX (hỗ trợ cả piper-tts v1.2 và v1.3+)."""
+    voice = _load_piper_voice(
+        profile["piper_repo"], profile["piper_model"], profile["piper_config"]
+    )
+    length_scale = _rate_to_piper_length_scale(rate)
+
+    wav_buf = io.BytesIO()
+    with wave.open(wav_buf, "wb") as wav_file:
+        # Thử API piper-tts v1.3+ (SynthesisConfig / synthesize_wav) rồi fallback sang v1.2 (synthesize)
+        try:
+            from piper.config import SynthesisConfig
+
+            syn_cfg = SynthesisConfig(length_scale=length_scale)
+            if hasattr(voice, "synthesize_wav"):
+                voice.synthesize_wav(text, wav_file, syn_config=syn_cfg)
+            else:
+                voice.synthesize(text, wav_file, length_scale=length_scale)
+        except ImportError:
+            if hasattr(voice, "synthesize_wav"):
+                voice.synthesize_wav(text, wav_file)
+            else:
+                voice.synthesize(text, wav_file, length_scale=length_scale)
+
+    wav_bytes = wav_buf.getvalue()
+    if len(wav_bytes) <= 44:
+        raise RuntimeError("Dữ liệu WAV từ Piper TTS bị rỗng.")
+    return wav_bytes
 
 
 def _format_pitch_hz(base_hz: int, offset_hz: int = 0) -> str:
@@ -693,20 +818,34 @@ def generate_audio_bytes(
 
     try:
         slow_flag = rate in ("-20%", "-30%")
+        provider = profile.get("provider", "edge")
 
-        # Nguồn Google Translate TTS (gTTS) siêu nhẹ trực tiếp (hỗ trợ cả tiếng Việt & tiếng Anh)
-        if engine == "gtts_direct":
+        # 1. Giọng Miền Bắc Piper AI (ONNX) — có cơ chế fallback an toàn sang gTTS nếu thiếu model/mạng
+        if provider == "piper" and engine != "gtts_direct":
+            try:
+                wav_bytes = _synthesize_piper_wav_bytes(clean_text, profile, rate=rate)
+                return wav_bytes, "wav", voice_label
+            except Exception:
+                _save_gtts_with_retry(clean_text, slow_flag, tmp_path, lang=gtts_lang)
+                with open(tmp_path, "rb") as f:
+                    return f.read(), "mp3", "[Miền Bắc] Nữ - Google TTS (dự phòng Piper)"
+
+        # 2. Giọng Miền Bắc Google TTS trực tiếp hoặc nguồn gtts_direct
+        if provider == "gtts" or engine == "gtts_direct":
             _save_gtts_with_retry(clean_text, slow_flag, tmp_path, lang=gtts_lang)
-            gtts_lbl = "Google Translate TTS (Tiếng Việt)" if gtts_lang == "vi" else "Google Translate TTS (Tiếng Anh)"
+            gtts_lbl = (
+                "[Miền Bắc] Nữ - Google TTS"
+                if gtts_lang == "vi"
+                else "Google Translate TTS (Tiếng Anh)"
+            )
             with open(tmp_path, "rb") as f:
                 return f.read(), "mp3", gtts_lbl
 
-        # Giữ nguyên hành vi mặc định: Google TTS cho giọng nữ chuẩn (khi không chỉnh cao độ);
-        # các giọng Nam, sắc thái tùy chỉnh hoặc tiếng Anh dùng Microsoft Edge-TTS miễn phí
+        # 3. Giữ nguyên hành vi mặc định cho engine='gtts' + female_std (khi không chỉnh cao độ)
         if engine == "gtts" and voice_profile == "female_std" and int(pitch_offset) == 0:
             _save_gtts_with_retry(clean_text, slow_flag, tmp_path, lang=gtts_lang)
             with open(tmp_path, "rb") as f:
-                return f.read(), "mp3", "Giọng Google (Nữ)"
+                return f.read(), "mp3", "[Miền Bắc] Nữ - Google TTS"
 
         last_err = None
         for attempt in range(3):

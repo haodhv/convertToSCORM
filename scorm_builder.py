@@ -371,9 +371,13 @@ def build_player_html(
     pass_percent: int,
     require_audio_finish: bool = False,
 ) -> str:
-    steps_json = _safe_json_for_script(steps)
+    scorm_payload = {
+        "steps": steps,
+        "passPercent": int(pass_percent),
+        "requireAudioFinish": bool(require_audio_finish),
+    }
+    scorm_data_json = _safe_json_for_script(scorm_payload)
     safe_title = html.escape(title, quote=True)
-    lock_flag = "true" if require_audio_finish else "false"
 
     return f"""<!DOCTYPE html>
 <html lang="vi">
@@ -389,6 +393,12 @@ def build_player_html(
     .progress-text {{ font-size: 14px; color: #cbd5e1; }}
     main {{ flex: 1; display: flex; align-items: center; justify-content: center; padding: 16px; overflow-y: auto; position: relative; }}
     main img {{ max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 8px; box-shadow: 0 10px 25px rgba(0,0,0,0.5); background: #fff; }}
+    .start-overlay {{ position: fixed; inset: 0; background: rgba(15, 23, 42, 0.92); backdrop-filter: blur(6px); display: flex; align-items: center; justify-content: center; z-index: 50; padding: 20px; }}
+    .start-card {{ background: #1e293b; border: 1px solid #334155; border-radius: 16px; padding: 32px 28px; max-width: 480px; width: 100%; text-align: center; box-shadow: 0 20px 45px rgba(0,0,0,0.45); }}
+    .start-card h2 {{ font-size: 20px; margin-bottom: 10px; color: #f8fafc; }}
+    .start-card p {{ font-size: 14px; color: #cbd5e1; line-height: 1.5; margin-bottom: 22px; }}
+    .start-btn {{ background: linear-gradient(135deg, #1d4ed8, #7c3aed); color: #fff; border: none; padding: 12px 28px; border-radius: 10px; font-size: 16px; font-weight: 700; cursor: pointer; }}
+    .start-btn:hover {{ filter: brightness(1.08); }}
     .caption-box {{ position: absolute; bottom: 20px; left: 50%; transform: translateX(-50%); background: rgba(15, 23, 42, 0.92); padding: 10px 18px; border-radius: 8px; max-width: 80%; font-size: 14px; line-height: 1.5; text-align: center; border: 1px solid #334155; display: none; }}
     .slide-summary-banner {{ position: absolute; top: 18px; left: 50%; transform: translateX(-50%); background: rgba(5, 150, 105, 0.94); border: 1px solid #34d399; color: #ecfdf5; padding: 10px 18px; border-radius: 8px; max-width: 85%; font-size: 14px; font-weight: 600; text-align: center; display: none; z-index: 5; }}
     .slide-summary-banner.failed {{ background: rgba(127, 29, 29, 0.94); border-color: #ef4444; color: #fee2e2; }}
@@ -406,17 +416,25 @@ def build_player_html(
     .quiz-feedback.err {{ background: rgba(220, 38, 38, 0.2); border: 1px solid #ef4444; color: #fca5a5; }}
     .quiz-result {{ margin-top: 16px; padding: 16px; border-radius: 8px; font-weight: 600; font-size: 15px; line-height: 1.5; display: none; }}
     footer {{ background: #1e293b; padding: 10px 20px; display: flex; justify-content: space-between; align-items: center; gap: 12px; border-top: 1px solid #334155; flex-wrap: wrap; }}
-    .controls {{ display: flex; gap: 10px; align-items: center; }}
-    .footer-right {{ display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }}
+    .controls {{ display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }}
+    .footer-right {{ display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }}
     .brand-note {{ font-size: 12px; color: #94a3b8; }}
     button {{ background: linear-gradient(135deg, #1d4ed8, #7c3aed); color: white; border: none; padding: 8px 16px; border-radius: 8px; cursor: pointer; font-size: 14px; font-weight: 500; }}
     button:hover:not(:disabled) {{ filter: brightness(1.08); }}
     button:disabled {{ background: #475569; cursor: not-allowed; opacity: 0.7; }}
     button.secondary {{ background: #334155; }}
-    audio {{ height: 36px; max-width: 260px; }}
+    audio {{ height: 36px; max-width: 240px; }}
   </style>
 </head>
 <body>
+  <div class="start-overlay" id="startOverlay">
+    <div class="start-card">
+      <h2>🎓 {safe_title}</h2>
+      <p>Nhấn nút bên dưới để bắt đầu học và kích hoạt tự động phát âm thanh thuyết minh.</p>
+      <button type="button" class="start-btn" id="startLessonBtn">▶ Bắt đầu bài giảng</button>
+    </div>
+  </div>
+
   <header>
     <h1>{safe_title}</h1>
     <div class="progress-text" id="pageIndicator">Trang 1 / 1</div>
@@ -438,20 +456,33 @@ def build_player_html(
 
   <footer>
     <div class="controls">
-      <button id="prevBtn" onclick="changeSlide(-1)">← Trang trước</button>
-      <button id="nextBtn" onclick="changeSlide(1)">Trang sau →</button>
-      <button class="secondary" id="captionBtn" onclick="toggleCaption()">Phụ đề</button>
+      <button type="button" id="prevBtn" onclick="changeSlide(-1)">← Trang trước</button>
+      <button type="button" id="nextBtn" onclick="changeSlide(1)">Trang sau →</button>
+      <button type="button" class="secondary" id="captionBtn" onclick="toggleCaption()">Phụ đề</button>
     </div>
     <div class="footer-right">
-      <audio id="audioPlayer" controls></audio>
+      <button type="button" class="secondary" id="audioToggleBtn" onclick="toggleAudioPlay()" style="display:none;">🔊 Phát</button>
+      <audio id="audioPlayer" controls preload="auto"></audio>
       <span class="brand-note">Bài giảng điện tử SCORM 2004</span>
     </div>
   </footer>
 
+  <script type="application/json" id="scorm-data">{scorm_data_json}</script>
   <script>
-    const steps = {steps_json};
-    const passPercent = {int(pass_percent)};
-    const requireAudioFinish = {lock_flag};
+    let scormConfig = {{ steps: [], passPercent: 80, requireAudioFinish: false }};
+    try {{
+      const dataEl = document.getElementById("scorm-data");
+      if (dataEl && dataEl.textContent) {{
+        scormConfig = JSON.parse(dataEl.textContent);
+      }}
+    }} catch (err) {{
+      document.body.innerHTML = '<div style="padding:32px;color:#fecaca;font-family:sans-serif;">Lỗi nạp dữ liệu bài giảng SCORM.</div>';
+      throw err;
+    }}
+
+    const steps = Array.isArray(scormConfig.steps) ? scormConfig.steps : [];
+    const passPercent = Number(scormConfig.passPercent || 80);
+    const requireAudioFinish = Boolean(scormConfig.requireAudioFinish);
     const totalSteps = steps.length;
     const quizSteps = steps.filter(s => s.type === "quiz");
     const totalQuizzes = quizSteps.length;
@@ -462,6 +493,7 @@ def build_player_html(
     let showCaption = false;
     let scormTerminated = false;
     let lessonFinished = false;
+    let lessonStarted = false;
     let autoAdvanceTimer = null;
     const quizAnswers = new Array(totalQuizzes).fill(null);
     const completedAudioSteps = new Set();
@@ -487,7 +519,7 @@ def build_player_html(
     }}
 
     function isSafeAssetPath(p) {{
-      return typeof p === "string" && /^assets\\/[A-Za-z0-9_.\\-]+$/.test(p);
+      return typeof p === "string" && /^(?:assets|media)\\/[A-Za-z0-9_.\\-]+$/.test(p);
     }}
 
     function allQuizzesAnswered() {{
@@ -591,6 +623,9 @@ def build_player_html(
 
     const slideImg = document.getElementById("slideImg");
     const audioPlayer = document.getElementById("audioPlayer");
+    const audioToggleBtn = document.getElementById("audioToggleBtn");
+    const startOverlay = document.getElementById("startOverlay");
+    const startLessonBtn = document.getElementById("startLessonBtn");
     const pageIndicator = document.getElementById("pageIndicator");
     const prevBtn = document.getElementById("prevBtn");
     const nextBtn = document.getElementById("nextBtn");
@@ -599,8 +634,26 @@ def build_player_html(
     const quizContainer = document.getElementById("quizContainer");
     const slideSummaryBanner = document.getElementById("slideSummaryBanner");
 
+    function updateAudioBtnState() {{
+      if (!audioToggleBtn) return;
+      audioToggleBtn.textContent = audioPlayer.paused ? "🔊 Phát" : "⏸ Tạm dừng";
+    }}
+
+    function toggleAudioPlay() {{
+      if (!audioPlayer.getAttribute("src")) return;
+      if (audioPlayer.paused) {{
+        audioPlayer.play().catch(() => {{}});
+      }} else {{
+        audioPlayer.pause();
+      }}
+      updateAudioBtnState();
+    }}
+
+    audioPlayer.addEventListener("play", updateAudioBtnState);
+    audioPlayer.addEventListener("pause", updateAudioBtnState);
     audioPlayer.addEventListener("ended", () => {{
       completedAudioSteps.add(currentIndex);
+      updateAudioBtnState();
       if (currentIndex < totalSteps - 1) {{
         nextBtn.disabled = false;
         nextBtn.textContent = "Trang sau →";
@@ -652,7 +705,7 @@ def build_player_html(
           ? "✅ Chính xác!"
           : `❌ Chưa chính xác! Đáp án đúng là: ${{String.fromCharCode(65 + stepItem.answer)}}. ${{stepItem.options[stepItem.answer]}}`;
         if (stepItem.explanation) {{
-          fbText += `\n💡 Giải thích: ${{stepItem.explanation}}`;
+          fbText += `\\n💡 Giải thích: ${{stepItem.explanation}}`;
         }}
         fbBox.textContent = fbText;
       }}
@@ -670,7 +723,7 @@ def build_player_html(
       if (allQuizzesAnswered()) {{
         const summary = computeQuizSummary();
         if (isLastStep) {{
-          fbBox.textContent += "\nĐang chấm điểm...";
+          fbBox.textContent += "\\nĐang chấm điểm...";
           autoAdvanceTimer = setTimeout(() => {{
             finishAndCloseQuiz();
           }}, 1400);
@@ -683,7 +736,7 @@ def build_player_html(
       if (!isLastStep) {{
         nextBtn.disabled = false;
         nextBtn.textContent = "Trang sau →";
-        fbBox.textContent += "\nĐang chuyển tiếp...";
+        fbBox.textContent += "\\nĐang chuyển tiếp...";
         autoAdvanceTimer = setTimeout(() => {{
           renderStep(currentIndex + 1);
         }}, 1800);
@@ -727,6 +780,7 @@ def build_player_html(
         slideSummaryBanner.style.display = "none";
         audioPlayer.pause();
         audioPlayer.style.display = "none";
+        audioToggleBtn.style.display = "none";
         quizContainer.style.display = "block";
         renderQuizQuestion(item);
         const answered = quizAnswers[item.quizIndex] !== null;
@@ -750,8 +804,13 @@ def build_player_html(
 
         if (item.audio && isSafeAssetPath(item.audio)) {{
           audioPlayer.style.display = "block";
+          audioToggleBtn.style.display = "inline-block";
           audioPlayer.src = item.audio;
-          audioPlayer.play().catch(() => {{}});
+          audioPlayer.load();
+          if (lessonStarted) {{
+            audioPlayer.play().catch(() => {{}});
+          }}
+          updateAudioBtnState();
           if (requireAudioFinish && !completedAudioSteps.has(currentIndex)) {{
             nextBtn.disabled = true;
             nextBtn.textContent = "⏳ Nghe hết để tiếp tục";
@@ -762,13 +821,29 @@ def build_player_html(
           audioPlayer.pause();
           audioPlayer.removeAttribute("src");
           audioPlayer.style.display = "none";
+          audioToggleBtn.style.display = "none";
           nextBtn.disabled = currentIndex === totalSteps - 1;
         }}
       }}
       updateSlideProgress();
     }}
 
+    function startLesson() {{
+      lessonStarted = true;
+      if (startOverlay) startOverlay.style.display = "none";
+      if (audioPlayer.getAttribute("src")) {{
+        audioPlayer.play().catch(() => {{}});
+        updateAudioBtnState();
+      }}
+    }}
+
+    if (startLessonBtn) {{
+      startLessonBtn.addEventListener("click", startLesson);
+    }}
+
     function changeSlide(step) {{
+      lessonStarted = true;
+      if (startOverlay) startOverlay.style.display = "none";
       const next = currentIndex + step;
       if (next >= 0 && next < totalSteps) renderStep(next);
     }}
@@ -829,7 +904,8 @@ def package_scorm_zip(
         },
     )
     project_data_json = json.dumps(project_data, ensure_ascii=False, indent=2)
-    manifest_files = list(asset_files) + [PROJECT_DATA_FILENAME]
+    safe_assets = [_validate_safe_zip_member(rel) for rel in asset_files]
+    manifest_files = list(safe_assets) + [PROJECT_DATA_FILENAME]
     manifest_code = build_imsmanifest(lesson_title, manifest_files)
 
     zip_buf = io.BytesIO()
@@ -837,9 +913,8 @@ def package_scorm_zip(
         zf.writestr("imsmanifest.xml", manifest_code)
         zf.writestr("index.html", html_code)
         zf.writestr(PROJECT_DATA_FILENAME, project_data_json.encode("utf-8"))
-        for rel in asset_files:
-            safe_rel = _validate_safe_zip_member(rel)
-            zf.write(os.path.join(tmp_dir, safe_rel), arcname=safe_rel)
+        for safe_rel in safe_assets:
+            zf.write(os.path.join(tmp_dir, *safe_rel.split("/")), arcname=safe_rel)
 
     zip_buf.seek(0)
     return zip_buf
