@@ -1,4 +1,5 @@
 import html
+import io
 import os
 import re
 import sys
@@ -9,6 +10,7 @@ if _APP_DIR not in sys.path:
     sys.path.insert(0, _APP_DIR)
 
 import fitz  # PyMuPDF
+from PIL import Image
 import streamlit as st
 
 from ai_generator import (
@@ -467,6 +469,30 @@ INSERT_MODE_LABELS = {
 }
 
 
+def _compress_slide_pixmap(pix) -> bytes:
+    """Nén ảnh slide sang WebP (quality=82) giúp giảm 60-75% RAM và dung lượng gói SCORM."""
+    try:
+        mode = "RGBA" if pix.alpha else "RGB"
+        img = Image.frombytes(mode, (pix.width, pix.height), pix.samples)
+        if mode == "RGBA":
+            bg = Image.new("RGB", img.size, (255, 255, 255))
+            bg.paste(img, mask=img.split()[3])
+            img = bg
+        buf = io.BytesIO()
+        img.save(buf, format="WEBP", quality=82, method=4)
+        return buf.getvalue()
+    except Exception:
+        return pix.tobytes("png")
+
+
+def _detect_image_ext(img_bytes: bytes) -> str:
+    if img_bytes[:4] == b"RIFF" and img_bytes[8:12] == b"WEBP":
+        return "webp"
+    if img_bytes[:3] == b"\xff\xd8\xff":
+        return "jpg"
+    return "png"
+
+
 def _clear_quiz_widget_state():
     for k in list(st.session_state.keys()):
         if k.startswith(("q_text_", "q_ans_", "q_exp_", "q_inc_", "q_pos_")) or re.match(
@@ -497,6 +523,7 @@ def _init_session_defaults():
         "quiz_every_n_slides": 2,
         "quiz_max_count_auto": True,
         "step2_confirmed": False,
+        "active_step": "step1",
         "project_source": None,
         "pages_img": [],
         "pages_text": [],
@@ -598,6 +625,9 @@ def _apply_pending_scorm_import():
 
 _init_session_defaults()
 _apply_pending_scorm_import()
+_pending_step = st.session_state.pop("_goto_step", None)
+if _pending_step in ("step1", "step2", "step3", "step4"):
+    st.session_state["active_step"] = _pending_step
 
 # ===================== SIDEBAR =====================
 with st.sidebar:
@@ -805,28 +835,44 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-# ===================== 4-TAB STUDIO WORKFLOW =====================
-_t1_lbl = "✅ 1. Nguồn dữ liệu" if step1_done else "📂 1. Nguồn dữ liệu"
-_t2_lbl = (
-    f"✅ 2. Slide & Thuyết minh ({_total_slides_kpi})"
-    if step2_done
-    else (
-        f"🖼️ 2. Slide & Thuyết minh ({_total_slides_kpi})"
-        if step1_done
-        else "🔒 2. Slide & Thuyết minh"
-    )
-)
-_t3_lbl = (
-    f"📝 3. Câu hỏi trắc nghiệm ({len(_valid_q_kpi)})"
-    if step2_done
-    else "🔒 3. Câu hỏi trắc nghiệm"
-)
-_t4_lbl = "🚀 4. Đóng gói SCORM" if step2_done else "🔒 4. Đóng gói SCORM"
+# ===================== 4-STEP STUDIO NAVIGATION (NO TAB RESET ON RERUN) =====================
+_step_labels = {
+    "step1": "✅ 1. Nguồn dữ liệu" if step1_done else "📂 1. Nguồn dữ liệu",
+    "step2": (
+        f"✅ 2. Slide & Thuyết minh ({_total_slides_kpi})"
+        if step2_done
+        else (
+            f"🖼️ 2. Slide & Thuyết minh ({_total_slides_kpi})"
+            if step1_done
+            else "🔒 2. Slide & Thuyết minh"
+        )
+    ),
+    "step3": (
+        f"📝 3. Câu hỏi trắc nghiệm ({len(_valid_q_kpi)})"
+        if step2_done
+        else "🔒 3. Câu hỏi trắc nghiệm"
+    ),
+    "step4": "🚀 4. Đóng gói SCORM" if step2_done else "🔒 4. Đóng gói SCORM",
+}
 
-tab_source, tab_slides, tab_quiz, tab_export = st.tabs([_t1_lbl, _t2_lbl, _t3_lbl, _t4_lbl])
+active_step = st.segmented_control(
+    "Quy trình tạo gói SCORM 2004",
+    options=["step1", "step2", "step3", "step4"],
+    format_func=lambda s: _step_labels[s],
+    key="active_step",
+    label_visibility="collapsed",
+    width="stretch",
+)
+if active_step is None:
+    active_step = "step1"
+
+pages_img = st.session_state.get("pages_img", [])
+pages_text = st.session_state.get("pages_text", [])
+ref_combined_cache = st.session_state.get("ref_combined_cache", "")
+has_active_project = bool(pages_img)
 
 # ---------- TAB 1: NGUỒN DỮ LIỆU ----------
-with tab_source:
+if active_step == "step1":
     col_new, col_import = st.columns(2, gap="large")
 
     with col_new:
@@ -912,7 +958,7 @@ with tab_source:
                             if len(doc) == 0:
                                 raise ValueError("Tệp PDF không chứa trang nào.")
                             for page in doc:
-                                pages_img_new.append(page.get_pixmap(dpi=img_dpi).tobytes("png"))
+                                pages_img_new.append(_compress_slide_pixmap(page.get_pixmap(dpi=img_dpi)))
                                 pages_text_new.append(page.get_text("text").strip())
 
                         _clear_note_widget_state()
@@ -1015,13 +1061,8 @@ with tab_source:
             """
         )
 
-pages_img = st.session_state.get("pages_img", [])
-pages_text = st.session_state.get("pages_text", [])
-ref_combined_cache = st.session_state.get("ref_combined_cache", "")
-has_active_project = bool(pages_img)
-
 # ---------- TAB 2: SLIDE & THUYẾT MINH ----------
-with tab_slides:
+elif active_step == "step2":
     if not step1_done:
         st.markdown(
             '<div class="step-gate-box">🔒 Vui lòng hoàn thành Bước 1: Tải lên tài liệu hoặc nhập gói SCORM trước khi tiếp tục.</div>',
@@ -1063,6 +1104,7 @@ with tab_slides:
                                     ai_progress.progress(p),
                                     ai_status.text(msg),
                                 ),
+                                slide_images=pages_img,
                             )
                             filled_count = 0
                             for i, txt in enumerate(generated_notes):
@@ -1209,6 +1251,7 @@ with tab_slides:
                         key="btn_confirm_step2",
                     ):
                         st.session_state["step2_confirmed"] = True
+                        st.session_state["_goto_step"] = "step3"
                         st.rerun()
                 else:
                     st.caption("Bạn có thể chuyển sang Tab 3 hoặc đi thẳng sang Tab 4.")
@@ -1291,7 +1334,7 @@ with tab_slides:
                         st.audio(saved_aud["bytes"], format=f"audio/{saved_aud.get('ext', 'mp3')}")
 
 # ---------- TAB 3: CÂU HỎI TRẮC NGHIỆM ----------
-with tab_quiz:
+elif active_step == "step3":
     if not step1_done:
         st.markdown(
             '<div class="step-gate-box">🔒 Vui lòng hoàn thành Bước 1: Tải lên tài liệu hoặc nhập gói SCORM trước khi tiếp tục.</div>',
@@ -1514,7 +1557,7 @@ with tab_quiz:
                     )
 
 # ---------- TAB 4: ĐÓNG GÓI SCORM ----------
-with tab_export:
+else:
     if not step1_done:
         st.markdown(
             '<div class="step-gate-box">🔒 Vui lòng hoàn thành Bước 1: Tải lên tài liệu hoặc nhập gói SCORM trước khi tiếp tục.</div>',
@@ -1820,8 +1863,9 @@ with tab_export:
 
                             for idx, img_bytes in enumerate(pages_img):
                                 status_text.text(f"Đang đóng gói trang {idx + 1}/{total}...")
-                                img_rel = f"assets/slide_{idx + 1}.png"
-                                with open(os.path.join(assets_dir, f"slide_{idx + 1}.png"), "wb") as f:
+                                img_ext = _detect_image_ext(img_bytes)
+                                img_rel = f"assets/slide_{idx + 1}.{img_ext}"
+                                with open(os.path.join(assets_dir, f"slide_{idx + 1}.{img_ext}"), "wb") as f:
                                     f.write(img_bytes)
                                 asset_files.append(img_rel)
 

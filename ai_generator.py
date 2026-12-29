@@ -5,6 +5,8 @@ import io
 import json
 import os
 import re
+import shutil
+import subprocess
 import tempfile
 import time
 import wave
@@ -26,13 +28,19 @@ _VI_STOPWORDS = {
 }
 
 FREE_GEMINI_MODELS = [
-    "gemini-3.8-flash",
-    "gemini-4-hydrogen",
-    "gemini-3.5-flash-lite",
-    "gemini-3.1-flash-lite",
     "gemini-2.5-flash",
     "gemini-2.5-flash-lite",
+    "gemini-2.0-flash",
+    "gemini-2.0-flash-lite",
 ]
+
+
+def _detect_image_mime(img_bytes: bytes) -> str:
+    if img_bytes[:4] == b"RIFF" and img_bytes[8:12] == b"WEBP":
+        return "image/webp"
+    if img_bytes[:3] == b"\xff\xd8\xff":
+        return "image/jpeg"
+    return "image/png"
 
 
 def extract_reference_details(uploaded_files) -> tuple[str, list[dict]]:
@@ -292,7 +300,7 @@ GROUNDING_SYSTEM_INSTRUCTION = (
 
 def call_gemini_with_fallback(
     api_keys: list[str],
-    prompt: str,
+    prompt: str | list,
     primary_model: str = "",
     temperature: float = 0.45,
     status_callback=None,
@@ -386,19 +394,28 @@ def generate_ai_narrations(
     style_instruction: str,
     add_intro_outro: bool = True,
     progress_callback=None,
+    slide_images: list[bytes] | None = None,
 ) -> tuple[list[str], set[str]]:
     if not slide_texts:
         return [], set()
 
     has_any_slide_text = any(t.strip() for t in slide_texts)
-    if not has_any_slide_text and not ref_text.strip():
+    has_any_slide_images = bool(slide_images and any(b for b in slide_images))
+    if not has_any_slide_text and not ref_text.strip() and not has_any_slide_images:
         raise RuntimeError(
-            "Các trang Slide không có nội dung chữ (có thể là PDF dạng ảnh quét) và bạn chưa tải lên Tài liệu tham khảo. "
+            "Các trang Slide không có nội dung chữ, không có ảnh slide và bạn chưa tải lên Tài liệu tham khảo. "
             "Vui lòng tải thêm tài liệu tham khảo (PDF/Word/TXT) hoặc nhập lời giảng từ file Word."
         )
 
     cache = get_shared_ai_cache()
-    cache_key = "narr_" + _make_content_hash(slide_texts, ref_text, style_instruction, add_intro_outro)
+    img_sig = (
+        [hashlib.sha1(b[:2048]).hexdigest()[:10] if b else "" for b in slide_images]
+        if slide_images
+        else []
+    )
+    cache_key = "narr_" + _make_content_hash(
+        slide_texts, ref_text, style_instruction, add_intro_outro, img_sig
+    )
     cached = cache.get(cache_key)
     if cached:
         if progress_callback:
@@ -476,9 +493,30 @@ DANH SÁCH CÁC SLIDE CẦN BIÊN SOẠN:
 {json.dumps(slides_payload, ensure_ascii=False)}
 """
 
+        # Đính kèm ảnh Multimodal cho các slide ít chữ / sơ đồ / ảnh quét (tối đa 6 ảnh/batch)
+        request_contents: str | list = prompt
+        if slide_images and hasattr(types, "Part") and hasattr(types.Part, "from_bytes"):
+            multimodal_parts: list = [prompt]
+            attached_img_count = 0
+            for idx in range(start_idx, end_idx):
+                if attached_img_count >= 6:
+                    break
+                raw_s = slide_texts[idx].strip()
+                if len(raw_s) < 80 and idx < len(slide_images) and slide_images[idx]:
+                    img_b = slide_images[idx]
+                    multimodal_parts.append(
+                        f"Hình ảnh trực quan của Slide {idx + 1} (hãy đọc nội dung chữ/sơ đồ/biểu đồ trong ảnh này):"
+                    )
+                    multimodal_parts.append(
+                        types.Part.from_bytes(data=img_b, mime_type=_detect_image_mime(img_b))
+                    )
+                    attached_img_count += 1
+            if attached_img_count > 0:
+                request_contents = multimodal_parts
+
         raw_json, actual_model = call_gemini_with_fallback(
             api_keys=api_keys,
-            prompt=prompt,
+            prompt=request_contents,
             temperature=0.15,
             status_callback=lambda msg: progress_callback(start_idx / total_slides, msg) if progress_callback else None,
             system_instruction=GROUNDING_SYSTEM_INSTRUCTION,
@@ -757,6 +795,36 @@ def _synthesize_piper_wav_bytes(text: str, profile: dict, rate: str = "+0%") -> 
     return wav_bytes
 
 
+def _maybe_compress_wav_to_mp3(wav_bytes: bytes) -> tuple[bytes, str]:
+    """Nếu máy chủ có ffmpeg, nén WAV sang MP3 64kbps mono để giảm ~5 lần dung lượng gói SCORM."""
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin:
+        return wav_bytes, "wav"
+    wav_tmp = None
+    mp3_tmp = None
+    try:
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".wav") as f_in:
+            f_in.write(wav_bytes)
+            wav_tmp = f_in.name
+        mp3_tmp = wav_tmp[:-4] + ".mp3"
+        proc = subprocess.run(
+            [ffmpeg_bin, "-y", "-i", wav_tmp, "-ac", "1", "-b:a", "64k", mp3_tmp],
+            capture_output=True,
+            timeout=30,
+        )
+        if proc.returncode == 0 and os.path.exists(mp3_tmp) and os.path.getsize(mp3_tmp) > 0:
+            with open(mp3_tmp, "rb") as f_out:
+                return f_out.read(), "mp3"
+    except Exception:
+        pass
+    finally:
+        for p in (wav_tmp, mp3_tmp):
+            if p and os.path.exists(p):
+                try:
+                    os.remove(p)
+                except OSError:
+                    pass
+    return wav_bytes, "wav"
 def _format_pitch_hz(base_hz: int, offset_hz: int = 0) -> str:
     total = max(-40, min(40, int(base_hz) + int(offset_hz)))
     return f"+{total}Hz" if total >= 0 else f"{total}Hz"
@@ -824,7 +892,8 @@ def generate_audio_bytes(
         if provider == "piper" and engine != "gtts_direct":
             try:
                 wav_bytes = _synthesize_piper_wav_bytes(clean_text, profile, rate=rate)
-                return wav_bytes, "wav", voice_label
+                comp_bytes, comp_ext = _maybe_compress_wav_to_mp3(wav_bytes)
+                return comp_bytes, comp_ext, voice_label
             except Exception:
                 _save_gtts_with_retry(clean_text, slow_flag, tmp_path, lang=gtts_lang)
                 with open(tmp_path, "rb") as f:
@@ -901,7 +970,11 @@ def generate_audio_batch(
     total = len(items)
     done_count = 0
 
-    with ThreadPoolExecutor(max_workers=min(max_workers, total)) as executor:
+    profile = VOICE_PROFILES.get(voice_profile, VOICE_PROFILES["female_std"])
+    # Piper ONNX chạy trên CPU: giới hạn 1 luồng để tránh tranh chấp CPU và phình RAM
+    effective_workers = 1 if profile.get("provider") == "piper" else min(max_workers, total)
+
+    with ThreadPoolExecutor(max_workers=effective_workers) as executor:
         future_map = {
             executor.submit(
                 generate_audio_bytes,

@@ -1,5 +1,6 @@
-streamlit
+streamlit>=1.40.0
 pymupdf
+Pillow
 edge-tts
 python-docx
 gTTS

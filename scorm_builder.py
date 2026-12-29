@@ -430,7 +430,7 @@ def build_player_html(
   <div class="start-overlay" id="startOverlay">
     <div class="start-card">
       <h2>🎓 {safe_title}</h2>
-      <p>Nhấn nút bên dưới để bắt đầu học và kích hoạt tự động phát âm thanh thuyết minh.</p>
+      <p id="startDesc">Nhấn nút bên dưới để bắt đầu học và kích hoạt tự động phát âm thanh thuyết minh.</p>
       <button type="button" class="start-btn" id="startLessonBtn">▶ Bắt đầu bài giảng</button>
     </div>
   </div>
@@ -499,23 +499,166 @@ def build_player_html(
     const completedAudioSteps = new Set();
 
     let scormAPI = null;
-    function findAPI(win) {{
+    let scormVersion = null; // "2004" | "1.2" | null
+
+    function findAPI2004(win) {{
       let attempts = 0;
-      while ((win.API_1484_11 == null) && (win.parent != null) && (win.parent != win)) {{
-        attempts++;
-        if (attempts > 10) return null;
-        win = win.parent;
+      try {{
+        while ((win.API_1484_11 == null) && (win.parent != null) && (win.parent != win)) {{
+          attempts++;
+          if (attempts > 10) return null;
+          win = win.parent;
+        }}
+        return win.API_1484_11 || null;
+      }} catch (e) {{
+        return null;
       }}
-      return win.API_1484_11 || null;
+    }}
+
+    function findAPI12(win) {{
+      let attempts = 0;
+      try {{
+        while ((win.API == null) && (win.parent != null) && (win.parent != win)) {{
+          attempts++;
+          if (attempts > 10) return null;
+          win = win.parent;
+        }}
+        return win.API || null;
+      }} catch (e) {{
+        return null;
+      }}
+    }}
+
+    function scormGet(key2004, key12) {{
+      if (!scormAPI) return "";
+      try {{
+        if (scormVersion === "2004") return scormAPI.GetValue(key2004) || "";
+        if (scormVersion === "1.2") {{
+          let val = "";
+          try {{ val = scormAPI.LMSGetValue(key12) || ""; }} catch (e1) {{}}
+          if (!val && key2004 !== key12) {{
+            try {{ val = scormAPI.LMSGetValue(key2004) || ""; }} catch (e2) {{}}
+          }}
+          return val;
+        }}
+      }} catch (e) {{}}
+      return "";
+    }}
+
+    function scormSet(key2004, key12, value) {{
+      if (!scormAPI) return;
+      const strVal = String(value);
+      try {{
+        if (scormVersion === "2004") {{
+          scormAPI.SetValue(key2004, strVal);
+        }} else if (scormVersion === "1.2") {{
+          try {{ scormAPI.LMSSetValue(key12, strVal); }} catch (e1) {{}}
+          if (key12 === "cmi.core.suspend_data") {{
+            try {{ scormAPI.LMSSetValue("cmi.suspend_data", strVal); }} catch (e2) {{}}
+          }}
+        }}
+      }} catch (e) {{}}
+    }}
+
+    function scormCommit() {{
+      if (!scormAPI) return;
+      try {{
+        if (scormVersion === "2004") scormAPI.Commit("");
+        else if (scormVersion === "1.2") scormAPI.LMSCommit("");
+      }} catch (e) {{}}
     }}
 
     function initSCORM() {{
-      scormAPI = findAPI(window) || (window.opener ? findAPI(window.opener) : null);
-      if (scormAPI) {{
-        scormAPI.Initialize("");
-        scormAPI.SetValue("cmi.completion_status", "incomplete");
-        scormAPI.Commit("");
+      const api2004 = findAPI2004(window) || (window.opener ? findAPI2004(window.opener) : null);
+      if (api2004) {{
+        scormAPI = api2004;
+        scormVersion = "2004";
+        try {{ scormAPI.Initialize(""); }} catch (e) {{}}
+      }} else {{
+        const api12 = findAPI12(window) || (window.opener ? findAPI12(window.opener) : null);
+        if (api12) {{
+          scormAPI = api12;
+          scormVersion = "1.2";
+          try {{ scormAPI.LMSInitialize(""); }} catch (e) {{}}
+        }}
       }}
+      if (!scormAPI) return;
+
+      // Khôi phục tiến độ học (Resume) tương thích cả SCORM 2004 & SCORM 1.2
+      try {{
+        const rawSuspend = scormGet("cmi.suspend_data", "cmi.core.suspend_data");
+        if (rawSuspend) {{
+          const saved = JSON.parse(rawSuspend);
+          if (saved && typeof saved === "object") {{
+            if (typeof saved.c === "number" && saved.c >= 0 && saved.c < totalSteps) {{
+              currentIndex = saved.c;
+            }}
+            if (typeof saved.m === "number" && saved.m >= 0 && saved.m < totalSteps) {{
+              maxVisited = Math.max(currentIndex, saved.m);
+            }}
+            if (Array.isArray(saved.q) && saved.q.length === totalQuizzes) {{
+              saved.q.forEach((val, idx) => {{
+                if (val === null || (typeof val === "number" && val >= 0 && val <= 3)) {{
+                  quizAnswers[idx] = val;
+                }}
+              }});
+            }}
+            if (Array.isArray(saved.a)) {{
+              saved.a.forEach(idx => {{
+                if (typeof idx === "number") completedAudioSteps.add(idx);
+              }});
+            }}
+            if (saved.f === 1 || saved.f === true) {{
+              lessonFinished = true;
+            }}
+          }}
+        }} else {{
+          const loc = parseInt(scormGet("cmi.location", "cmi.core.lesson_location"), 10);
+          if (!isNaN(loc) && loc >= 0 && loc < totalSteps) {{
+            currentIndex = loc;
+            maxVisited = loc;
+          }}
+        }}
+      }} catch (e) {{}}
+
+      if (!lessonFinished) {{
+        scormSet("cmi.completion_status", "cmi.core.lesson_status", "incomplete");
+      }}
+      scormCommit();
+
+      if ((currentIndex > 0 || quizAnswers.some(a => a !== null)) && startLessonBtn) {{
+        startLessonBtn.textContent = `▶ Tiếp tục bài giảng (Bước ${{currentIndex + 1}} / ${{totalSteps}})`;
+        if (startDesc) {{
+          startDesc.textContent = "Hệ thống đã khôi phục tiến độ học trước đó của bạn. Nhấn nút bên dưới để tiếp tục.";
+        }}
+      }}
+    }}
+
+    function saveSuspendState() {{
+      if (!scormAPI || totalSteps === 0) return;
+      try {{
+        // Tối giản dữ liệu để luôn nằm gọn dưới giới hạn 4.096 ký tự của SCORM 1.2
+        let stateObj = {{
+          c: currentIndex,
+          m: maxVisited,
+          q: quizAnswers,
+          a: Array.from(completedAudioSteps),
+          f: lessonFinished ? 1 : 0,
+        }};
+        let serialized = JSON.stringify(stateObj);
+        if (serialized.length > 4000) {{
+          stateObj = {{
+            c: currentIndex,
+            m: maxVisited,
+            q: quizAnswers,
+            f: lessonFinished ? 1 : 0,
+          }};
+          serialized = JSON.stringify(stateObj).slice(0, 4000);
+        }}
+        scormSet("cmi.suspend_data", "cmi.core.suspend_data", serialized);
+        scormSet("cmi.location", "cmi.core.lesson_location", String(currentIndex));
+        scormSet("cmi.exit", "cmi.core.exit", lessonFinished ? (scormVersion === "1.2" ? "" : "normal") : "suspend");
+      }} catch (e) {{}}
     }}
 
     function isSafeAssetPath(p) {{
@@ -541,16 +684,21 @@ def build_player_html(
 
     function commitQuizScoreToSCORM(summary, markCompleted) {{
       if (!scormAPI) return;
-      scormAPI.SetValue("cmi.score.min", "0");
-      scormAPI.SetValue("cmi.score.max", "10");
-      scormAPI.SetValue("cmi.score.raw", String(summary.score10));
-      scormAPI.SetValue("cmi.score.scaled", String(summary.scaled));
-      scormAPI.SetValue("cmi.success_status", summary.passed ? "passed" : "failed");
-      if (markCompleted) {{
-        scormAPI.SetValue("cmi.completion_status", "completed");
-        scormAPI.SetValue("cmi.exit", "normal");
+      scormSet("cmi.score.min", "cmi.core.score.min", "0");
+      scormSet("cmi.score.max", "cmi.core.score.max", "10");
+      scormSet("cmi.score.raw", "cmi.core.score.raw", String(summary.score10));
+      if (scormVersion === "2004") {{
+        scormSet("cmi.score.scaled", "cmi.core.score.raw", String(summary.scaled));
+        scormSet("cmi.success_status", "cmi.core.lesson_status", summary.passed ? "passed" : "failed");
+        if (markCompleted) {{
+          scormSet("cmi.completion_status", "cmi.core.lesson_status", "completed");
+          scormSet("cmi.exit", "cmi.core.exit", "normal");
+        }}
+      }} else if (scormVersion === "1.2" && markCompleted) {{
+        scormSet("cmi.completion_status", "cmi.core.lesson_status", summary.passed ? "passed" : "failed");
+        scormSet("cmi.exit", "cmi.core.exit", "");
       }}
-      scormAPI.Commit("");
+      scormCommit();
     }}
 
     function isLastStepReady() {{
@@ -566,42 +714,55 @@ def build_player_html(
 
     function updateSlideProgress() {{
       if (scormAPI && totalSteps > 0) {{
-        const progress = ((maxVisited + 1) / totalSteps).toFixed(2);
-        scormAPI.SetValue("cmi.progress_measure", progress);
-        scormAPI.SetValue("cmi.location", String(currentIndex));
+        if (scormVersion === "2004") {{
+          const progress = ((maxVisited + 1) / totalSteps).toFixed(2);
+          scormSet("cmi.progress_measure", "cmi.core.lesson_location", progress);
+        }}
+        saveSuspendState();
       }}
 
       if (!lessonFinished && isLastStepReady()) {{
         if (!hasQuiz) {{
           lessonFinished = true;
           if (scormAPI) {{
-            scormAPI.SetValue("cmi.completion_status", "completed");
-            scormAPI.SetValue("cmi.success_status", "passed");
-            scormAPI.SetValue("cmi.score.min", "0");
-            scormAPI.SetValue("cmi.score.max", "10");
-            scormAPI.SetValue("cmi.score.raw", "10");
-            scormAPI.SetValue("cmi.score.scaled", "1");
-            scormAPI.SetValue("cmi.exit", "normal");
-            scormAPI.Commit("");
+            scormSet("cmi.score.min", "cmi.core.score.min", "0");
+            scormSet("cmi.score.max", "cmi.core.score.max", "10");
+            scormSet("cmi.score.raw", "cmi.core.score.raw", "10");
+            if (scormVersion === "2004") {{
+              scormSet("cmi.score.scaled", "cmi.core.score.raw", "1");
+              scormSet("cmi.completion_status", "cmi.core.lesson_status", "completed");
+              scormSet("cmi.success_status", "cmi.core.lesson_status", "passed");
+            }} else {{
+              scormSet("cmi.completion_status", "cmi.core.lesson_status", "completed");
+            }}
+            saveSuspendState();
+            scormCommit();
           }}
         }} else if (steps[currentIndex] && steps[currentIndex].type === "slide") {{
           lessonFinished = true;
           const summary = computeQuizSummary();
           commitQuizScoreToSCORM(summary, true);
+          saveSuspendState();
+          scormCommit();
           const banner = document.getElementById("slideSummaryBanner");
           banner.className = "slide-summary-banner" + (summary.passed ? "" : " failed");
           banner.textContent = `🎉 Hoàn thành bài giảng! Trắc nghiệm: Đúng ${{summary.correct}}/${{totalQuizzes}} câu — Điểm: ${{summary.score10}}/10 (${{summary.percent}}%) - ${{summary.passed ? "ĐẠT" : "CHƯA ĐẠT (Yêu cầu " + summary.pass10 + "/10)"}}.`;
           banner.style.display = "block";
         }}
-      }} else if (scormAPI) {{
-        scormAPI.Commit("");
+      }} else {{
+        scormCommit();
       }}
     }}
 
     function terminateSCORM() {{
       if (scormAPI && !scormTerminated) {{
+        saveSuspendState();
+        scormCommit();
         scormTerminated = true;
-        scormAPI.Terminate("");
+        try {{
+          if (scormVersion === "2004") scormAPI.Terminate("");
+          else if (scormVersion === "1.2") scormAPI.LMSFinish("");
+        }} catch (e) {{}}
       }}
     }}
 
@@ -626,6 +787,7 @@ def build_player_html(
     const audioToggleBtn = document.getElementById("audioToggleBtn");
     const startOverlay = document.getElementById("startOverlay");
     const startLessonBtn = document.getElementById("startLessonBtn");
+    const startDesc = document.getElementById("startDesc");
     const pageIndicator = document.getElementById("pageIndicator");
     const prevBtn = document.getElementById("prevBtn");
     const nextBtn = document.getElementById("nextBtn");
@@ -717,33 +879,28 @@ def build_player_html(
       const stepItem = steps[currentIndex];
       renderQuizQuestion(stepItem);
 
-      const fbBox = document.getElementById("quizFeedback");
       const isLastStep = currentIndex >= totalSteps - 1;
 
       if (allQuizzesAnswered()) {{
         const summary = computeQuizSummary();
         if (isLastStep) {{
-          fbBox.textContent += "\\nĐang chấm điểm...";
-          autoAdvanceTimer = setTimeout(() => {{
-            finishAndCloseQuiz();
-          }}, 1400);
+          finishQuizLesson();
           return;
         }} else {{
           commitQuizScoreToSCORM(summary, false);
         }}
       }}
 
+      saveSuspendState();
+      scormCommit();
+
       if (!isLastStep) {{
         nextBtn.disabled = false;
-        nextBtn.textContent = "Trang sau →";
-        fbBox.textContent += "\\nĐang chuyển tiếp...";
-        autoAdvanceTimer = setTimeout(() => {{
-          renderStep(currentIndex + 1);
-        }}, 1800);
+        nextBtn.textContent = "Tiếp tục →";
       }}
     }}
 
-    function finishAndCloseQuiz() {{
+    function finishQuizLesson() {{
       if (lessonFinished) return;
       lessonFinished = true;
       const summary = computeQuizSummary();
@@ -751,13 +908,21 @@ def build_player_html(
       const resultDiv = document.getElementById("quizResult");
       resultDiv.style.display = "block";
       resultDiv.style.background = summary.passed ? "#065f46" : "#7f1d1d";
-      resultDiv.textContent = `Kết quả: Đúng ${{summary.correct}}/${{totalQuizzes}} câu — Điểm: ${{summary.score10}}/10 (${{summary.percent}}%) - ${{summary.passed ? "ĐẠT" : "CHƯA ĐẠT (Yêu cầu " + summary.pass10 + "/10)"}}. Bài SCORM sẽ tự động đóng sau 3 giây...`;
+      resultDiv.textContent = `Kết quả: Đúng ${{summary.correct}}/${{totalQuizzes}} câu — Điểm: ${{summary.score10}}/10 (${{summary.percent}}%) - ${{summary.passed ? "ĐẠT" : "CHƯA ĐẠT (Yêu cầu " + summary.pass10 + "/10)"}}. Đã lưu kết quả lên hệ thống LMS.`;
+
+      const closeBtn = document.createElement("button");
+      closeBtn.type = "button";
+      closeBtn.textContent = "✔ Kết thúc & Đóng bài giảng";
+      closeBtn.style.marginTop = "12px";
+      closeBtn.style.display = "block";
+      closeBtn.addEventListener("click", closeScormLesson);
+      resultDiv.appendChild(closeBtn);
 
       commitQuizScoreToSCORM(summary, true);
+      saveSuspendState();
+      scormCommit();
 
-      prevBtn.disabled = true;
       nextBtn.disabled = true;
-      setTimeout(closeScormLesson, 3000);
     }}
 
     function renderStep(index) {{
@@ -856,7 +1021,7 @@ def build_player_html(
 
     window.addEventListener("load", () => {{
       initSCORM();
-      renderStep(0);
+      renderStep(currentIndex);
     }});
     window.addEventListener("beforeunload", terminateSCORM);
   </script>
