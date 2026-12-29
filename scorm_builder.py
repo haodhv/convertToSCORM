@@ -2,6 +2,7 @@ import html
 import io
 import json
 import os
+from pathlib import PurePosixPath
 import zipfile
 
 from word_exporter import normalize_quiz_item
@@ -9,6 +10,60 @@ from word_exporter import normalize_quiz_item
 PROJECT_DATA_FILENAME = "project_data.json"
 PROJECT_DATA_FORMAT = "scorm2004_ai_bro_project"
 PROJECT_DATA_VERSION = 1
+
+MAX_SCORM_ZIP_BYTES = 200 * 1024 * 1024  # 200 MB
+MAX_SCORM_UNCOMPRESSED_BYTES = 400 * 1024 * 1024  # 400 MB (anti zip-bomb)
+ALLOWED_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
+ALLOWED_AUDIO_EXTS = {".mp3", ".wav", ".ogg", ".m4a"}
+ALLOWED_SETTINGS_KEYS = {
+    "pass_percent",
+    "require_audio_finish",
+    "img_dpi",
+    "tts_engine",
+    "voice_profile",
+    "speech_rate",
+    "speech_pitch",
+    "narration_style",
+    "add_intro_outro",
+}
+
+
+def _validate_safe_zip_member(member_path: str) -> str:
+    """Chặn đứng Path Traversal / Zip Slip (../, đường dẫn tuyệt đối, ký tự null)."""
+    if not member_path or "\x00" in member_path:
+        raise ValueError("Phát hiện đường dẫn tệp không hợp lệ bên trong gói nén (.zip).")
+    normalized = member_path.replace("\\", "/")
+    if normalized.startswith("/") or (len(normalized) >= 2 and normalized[1] == ":"):
+        raise ValueError(f"Từ chối đường dẫn tuyệt đối không an toàn trong gói nén: `{member_path}`.")
+    posix_path = PurePosixPath(normalized)
+    if any(part == ".." for part in posix_path.parts):
+        raise ValueError(
+            f"Phát hiện nguy cơ Path Traversal (Zip Slip) trong gói nén: `{member_path}`."
+        )
+    return str(posix_path)
+
+
+def _safe_json_for_script(data) -> str:
+    """Thoát ký tự nguy hiểm trước khi nhúng JSON trực tiếp vào thẻ <script> (chống XSS)."""
+    raw = json.dumps(data, ensure_ascii=False)
+    return (
+        raw.replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("&", "\\u0026")
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
+    )
+
+
+def _sanitize_settings_for_export(settings: dict) -> dict:
+    """Chỉ giữ lại các khóa cấu hình hợp lệ; tuyệt đối không lưu API Key hay bí mật vào gói SCORM."""
+    if not isinstance(settings, dict):
+        return {}
+    clean: dict = {}
+    for k, v in settings.items():
+        if k in ALLOWED_SETTINGS_KEYS:
+            clean[k] = v
+    return clean
 
 
 def get_active_scorm_quizzes(
@@ -101,7 +156,7 @@ def build_project_data(
         "format": PROJECT_DATA_FORMAT,
         "version": PROJECT_DATA_VERSION,
         "lesson_title": lesson_title,
-        "settings": settings,
+        "settings": _sanitize_settings_for_export(settings),
         "slides": slides_data,
         "quiz_config": quiz_config,
         "quizzes": quizzes,
@@ -109,10 +164,13 @@ def build_project_data(
 
 
 def parse_scorm_project_zip(uploaded_zip) -> tuple[dict, list[str]]:
-    uploaded_zip.seek(0)
+    if hasattr(uploaded_zip, "seek"):
+        uploaded_zip.seek(0)
     raw_bytes = uploaded_zip.read()
     if not raw_bytes:
         raise ValueError("Tệp tải lên bị rỗng.")
+    if len(raw_bytes) > MAX_SCORM_ZIP_BYTES:
+        raise ValueError("Dung lượng tệp SCORM (.zip) vượt quá giới hạn cho phép (200 MB).")
 
     try:
         zf = zipfile.ZipFile(io.BytesIO(raw_bytes), "r")
@@ -121,15 +179,27 @@ def parse_scorm_project_zip(uploaded_zip) -> tuple[dict, list[str]]:
 
     warnings: list[str] = []
     with zf:
-        names = set(zf.namelist())
-        if PROJECT_DATA_FILENAME not in names:
+        total_uncompressed = 0
+        safe_member_map: dict[str, str] = {}
+        for info in zf.infolist():
+            safe_name = _validate_safe_zip_member(info.filename)
+            total_uncompressed += max(0, info.file_size)
+            if total_uncompressed > MAX_SCORM_UNCOMPRESSED_BYTES:
+                raise ValueError(
+                    "Tổng dung lượng giải nén vượt quá ngưỡng an toàn (400 MB). Tệp bị từ chối để bảo vệ hệ thống."
+                )
+            safe_member_map[safe_name] = info.filename
+
+        if PROJECT_DATA_FILENAME not in safe_member_map:
             raise ValueError(
                 f"Tệp SCORM (.zip) này không chứa tệp dữ liệu dự án tương thích (`{PROJECT_DATA_FILENAME}`). "
                 "Chỉ các gói SCORM được xuất từ phiên bản hỗ trợ lưu dự án của ứng dụng này mới có thể mở lại để chỉnh sửa."
             )
 
         try:
-            project_json = json.loads(zf.read(PROJECT_DATA_FILENAME).decode("utf-8"))
+            project_json = json.loads(
+                zf.read(safe_member_map[PROJECT_DATA_FILENAME]).decode("utf-8")
+            )
         except Exception as e:
             raise ValueError(f"Không thể đọc dữ liệu trong `{PROJECT_DATA_FILENAME}`: {e}") from e
 
@@ -150,12 +220,16 @@ def parse_scorm_project_zip(uploaded_zip) -> tuple[dict, list[str]]:
         for idx, s_info in enumerate(raw_slides):
             if not isinstance(s_info, dict):
                 raise ValueError(f"Dữ liệu trang chiếu số {idx + 1} không hợp lệ.")
-            img_path = str(s_info.get("image", "")).replace("\\", "/").lstrip("/")
-            if not img_path or img_path not in names:
+            raw_img_path = str(s_info.get("image", ""))
+            img_path = _validate_safe_zip_member(raw_img_path)
+            img_ext = os.path.splitext(img_path)[1].lower()
+            if img_ext not in ALLOWED_IMAGE_EXTS:
+                raise ValueError(f"Định dạng ảnh không được hỗ trợ trong gói SCORM: `{img_path}`.")
+            if img_path not in safe_member_map:
                 raise ValueError(
                     f"Thiếu tệp ảnh trang chiếu `{img_path or f'slide_{idx + 1}'}` trong gói SCORM."
                 )
-            img_bytes = zf.read(img_path)
+            img_bytes = zf.read(safe_member_map[img_path])
             if not img_bytes:
                 raise ValueError(f"Tệp ảnh `{img_path}` trong gói SCORM bị rỗng.")
 
@@ -163,13 +237,19 @@ def parse_scorm_project_zip(uploaded_zip) -> tuple[dict, list[str]]:
             pages_text.append(str(s_info.get("text", "")))
             notes.append(str(s_info.get("note", "")))
 
-            aud_path = str(s_info.get("audio") or "").replace("\\", "/").lstrip("/")
-            if aud_path:
-                if aud_path in names:
-                    aud_bytes = zf.read(aud_path)
+            raw_aud_path = str(s_info.get("audio") or "").strip()
+            if raw_aud_path:
+                aud_path = _validate_safe_zip_member(raw_aud_path)
+                aud_ext_dot = os.path.splitext(aud_path)[1].lower()
+                if aud_ext_dot not in ALLOWED_AUDIO_EXTS:
+                    warnings.append(
+                        f"Trang {idx + 1}: Bỏ qua tệp âm thanh có định dạng không hợp lệ (`{aud_path}`)."
+                    )
+                elif aud_path in safe_member_map:
+                    aud_bytes = zf.read(safe_member_map[aud_path])
                     if aud_bytes:
                         ext = str(
-                            s_info.get("audio_ext") or os.path.splitext(aud_path)[1].lstrip(".") or "mp3"
+                            s_info.get("audio_ext") or aud_ext_dot.lstrip(".") or "mp3"
                         )
                         slide_audios[idx] = {
                             "bytes": aud_bytes,
@@ -207,9 +287,7 @@ def parse_scorm_project_zip(uploaded_zip) -> tuple[dict, list[str]]:
         except (TypeError, ValueError):
             max_count = selected_count
 
-        settings = project_json.get("settings", {})
-        if not isinstance(settings, dict):
-            settings = {}
+        settings = _sanitize_settings_for_export(project_json.get("settings", {}))
 
         payload = {
             "lesson_title": str(project_json.get("lesson_title", "Bài giảng điện tử SCORM 2004")),
@@ -229,13 +307,8 @@ def parse_scorm_project_zip(uploaded_zip) -> tuple[dict, list[str]]:
 
 
 def build_imsmanifest(title: str, asset_files: list[str]) -> str:
-    safe_title = (
-        title.replace("&", "&amp;")
-        .replace("<", "&lt;")
-        .replace(">", "&gt;")
-        .replace('"', "&quot;")
-    )
-    files_xml = "\n".join([f'      <file href="{f}"/>' for f in asset_files])
+    safe_title = html.escape(title, quote=True)
+    files_xml = "\n".join([f'      <file href="{html.escape(f, quote=True)}"/>' for f in asset_files])
 
     return f"""<?xml version="1.0" encoding="UTF-8"?>
 <manifest identifier="com.scorm2004.lesson" version="1.0"
@@ -278,7 +351,7 @@ def build_player_html(
     pass_percent: int,
     require_audio_finish: bool = False,
 ) -> str:
-    steps_json = json.dumps(steps, ensure_ascii=False).replace("</", "<\\/")
+    steps_json = _safe_json_for_script(steps)
     safe_title = html.escape(title, quote=True)
     lock_flag = "true" if require_audio_finish else "false"
 
@@ -291,13 +364,13 @@ def build_player_html(
   <style>
     * {{ box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }}
     body {{ background: #0f172a; color: #f8fafc; display: flex; flex-direction: column; height: 100vh; overflow: hidden; }}
-    header {{ background: #1e293b; padding: 12px 20px; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #334155; }}
+    header {{ background: linear-gradient(135deg, #1e3a8a, #4c1d95); padding: 12px 20px; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #334155; }}
     header h1 {{ font-size: 16px; font-weight: 600; }}
-    .progress-text {{ font-size: 14px; color: #94a3b8; }}
+    .progress-text {{ font-size: 14px; color: #cbd5e1; }}
     main {{ flex: 1; display: flex; align-items: center; justify-content: center; padding: 16px; overflow-y: auto; position: relative; }}
     main img {{ max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 8px; box-shadow: 0 10px 25px rgba(0,0,0,0.5); background: #fff; }}
-    .caption-box {{ position: absolute; bottom: 20px; left: 50%; transform: translateX(-50%); background: rgba(15, 23, 42, 0.9); padding: 10px 18px; border-radius: 8px; max-width: 80%; font-size: 14px; line-height: 1.5; text-align: center; border: 1px solid #334155; display: none; }}
-    .slide-summary-banner {{ position: absolute; top: 18px; left: 50%; transform: translateX(-50%); background: rgba(20, 83, 45, 0.94); border: 1px solid #22c55e; color: #dcfce7; padding: 10px 18px; border-radius: 8px; max-width: 85%; font-size: 14px; font-weight: 600; text-align: center; display: none; z-index: 5; }}
+    .caption-box {{ position: absolute; bottom: 20px; left: 50%; transform: translateX(-50%); background: rgba(15, 23, 42, 0.92); padding: 10px 18px; border-radius: 8px; max-width: 80%; font-size: 14px; line-height: 1.5; text-align: center; border: 1px solid #334155; display: none; }}
+    .slide-summary-banner {{ position: absolute; top: 18px; left: 50%; transform: translateX(-50%); background: rgba(5, 150, 105, 0.94); border: 1px solid #34d399; color: #ecfdf5; padding: 10px 18px; border-radius: 8px; max-width: 85%; font-size: 14px; font-weight: 600; text-align: center; display: none; z-index: 5; }}
     .slide-summary-banner.failed {{ background: rgba(127, 29, 29, 0.94); border-color: #ef4444; color: #fee2e2; }}
     .quiz-container {{ background: #1e293b; padding: 26px; border-radius: 12px; max-width: 720px; width: 100%; border: 1px solid #334155; display: none; }}
     .quiz-container h2 {{ margin-bottom: 14px; font-size: 19px; color: #38bdf8; }}
@@ -306,21 +379,20 @@ def build_player_html(
     .quiz-opt-btn {{ width: 100%; text-align: left; padding: 12px 16px; background: #0f172a; color: #f8fafc; border: 1px solid #334155; border-radius: 8px; cursor: pointer; font-size: 15px; line-height: 1.4; transition: border-color 0.15s, background 0.15s; }}
     .quiz-opt-btn:hover:not(:disabled) {{ border-color: #38bdf8; background: #172554; }}
     .quiz-opt-btn:disabled {{ cursor: default; opacity: 1; }}
-    .quiz-opt-btn.correct {{ background: #14532d; border-color: #22c55e; color: #dcfce7; }}
+    .quiz-opt-btn.correct {{ background: #064e3b; border-color: #10b981; color: #d1fae5; }}
     .quiz-opt-btn.wrong {{ background: #7f1d1d; border-color: #ef4444; color: #fee2e2; }}
     .quiz-feedback {{ margin-top: 14px; padding: 12px 14px; border-radius: 8px; font-weight: 600; font-size: 14px; line-height: 1.5; display: none; white-space: pre-line; }}
-    .quiz-feedback.ok {{ background: rgba(22, 163, 74, 0.2); border: 1px solid #22c55e; color: #86efac; }}
+    .quiz-feedback.ok {{ background: rgba(5, 150, 105, 0.2); border: 1px solid #10b981; color: #6ee7b7; }}
     .quiz-feedback.err {{ background: rgba(220, 38, 38, 0.2); border: 1px solid #ef4444; color: #fca5a5; }}
     .quiz-result {{ margin-top: 16px; padding: 16px; border-radius: 8px; font-weight: 600; font-size: 15px; line-height: 1.5; display: none; }}
     footer {{ background: #1e293b; padding: 10px 20px; display: flex; justify-content: space-between; align-items: center; gap: 12px; border-top: 1px solid #334155; flex-wrap: wrap; }}
     .controls {{ display: flex; gap: 10px; align-items: center; }}
     .footer-right {{ display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }}
     .brand-note {{ font-size: 12px; color: #94a3b8; }}
-    button {{ background: #2563eb; color: white; border: none; padding: 8px 16px; border-radius: 6px; cursor: pointer; font-size: 14px; font-weight: 500; }}
-    button:hover:not(:disabled) {{ background: #1d4ed8; }}
+    button {{ background: linear-gradient(135deg, #1d4ed8, #7c3aed); color: white; border: none; padding: 8px 16px; border-radius: 8px; cursor: pointer; font-size: 14px; font-weight: 500; }}
+    button:hover:not(:disabled) {{ filter: brightness(1.08); }}
     button:disabled {{ background: #475569; cursor: not-allowed; opacity: 0.7; }}
     button.secondary {{ background: #334155; }}
-    button.success {{ background: #16a34a; }}
     audio {{ height: 36px; max-width: 260px; }}
   </style>
 </head>
@@ -358,7 +430,7 @@ def build_player_html(
 
   <script>
     const steps = {steps_json};
-    const passPercent = {pass_percent};
+    const passPercent = {int(pass_percent)};
     const requireAudioFinish = {lock_flag};
     const totalSteps = steps.length;
     const quizSteps = steps.filter(s => s.type === "quiz");
@@ -392,6 +464,10 @@ def build_player_html(
         scormAPI.SetValue("cmi.completion_status", "incomplete");
         scormAPI.Commit("");
       }}
+    }}
+
+    function isSafeAssetPath(p) {{
+      return typeof p === "string" && /^assets\\/[A-Za-z0-9_.\\-]+$/.test(p);
     }}
 
     function allQuizzesAnswered() {{
@@ -512,13 +588,6 @@ def build_player_html(
       updateSlideProgress();
     }});
 
-    function escapeHtml(str) {{
-      return String(str)
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;");
-    }}
-
     function renderQuizQuestion(stepItem) {{
       const qIdx = stepItem.quizIndex;
       const header = document.getElementById("quizHeader");
@@ -536,15 +605,24 @@ def build_player_html(
       const chosen = quizAnswers[qIdx];
       const answered = chosen !== null;
 
-      optBox.innerHTML = stepItem.options.map((opt, oIdx) => {{
-        let cls = "quiz-opt-btn";
+      optBox.textContent = "";
+      stepItem.options.forEach((opt, oIdx) => {{
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "quiz-opt-btn";
         if (answered) {{
-          if (oIdx === stepItem.answer) cls += " correct";
-          else if (oIdx === chosen) cls += " wrong";
+          if (oIdx === stepItem.answer) btn.classList.add("correct");
+          else if (oIdx === chosen) btn.classList.add("wrong");
+          btn.disabled = true;
+        }} else {{
+          btn.addEventListener("click", () => selectQuizOption(qIdx, oIdx));
         }}
-        const disabledAttr = answered ? "disabled" : "";
-        return `<button class="${{cls}}" ${{disabledAttr}} onclick="selectQuizOption(${{qIdx}}, ${{oIdx}})"><strong>${{String.fromCharCode(65 + oIdx)}}.</strong> ${{escapeHtml(opt)}}</button>`;
-      }}).join("");
+        const label = document.createElement("strong");
+        label.textContent = `${{String.fromCharCode(65 + oIdx)}}. `;
+        btn.appendChild(label);
+        btn.appendChild(document.createTextNode(String(opt)));
+        optBox.appendChild(btn);
+      }});
 
       if (answered) {{
         const isCorrect = chosen === stepItem.answer;
@@ -599,7 +677,7 @@ def build_player_html(
 
       const resultDiv = document.getElementById("quizResult");
       resultDiv.style.display = "block";
-      resultDiv.style.background = summary.passed ? "#14532d" : "#7f1d1d";
+      resultDiv.style.background = summary.passed ? "#065f46" : "#7f1d1d";
       resultDiv.textContent = `Kết quả: Đúng ${{summary.correct}}/${{totalQuizzes}} câu — Điểm: ${{summary.score10}}/10 (${{summary.percent}}%) - ${{summary.passed ? "ĐẠT" : "CHƯA ĐẠT (Yêu cầu " + summary.pass10 + "/10)"}}. Bài SCORM sẽ tự động đóng sau 3 giây...`;
 
       commitQuizScoreToSCORM(summary, true);
@@ -645,12 +723,12 @@ def build_player_html(
         captionBtn.style.display = "inline-block";
         if (!lessonFinished) slideSummaryBanner.style.display = "none";
 
-        slideImg.src = item.image;
+        slideImg.src = isSafeAssetPath(item.image) ? item.image : "";
         pageIndicator.textContent = `Trang ${{item.slideIndex + 1}} (Bước ${{currentIndex + 1}} / ${{totalSteps}})`;
         captionBox.textContent = item.note || "";
         captionBox.style.display = (showCaption && item.note) ? "block" : "none";
 
-        if (item.audio) {{
+        if (item.audio && isSafeAssetPath(item.audio)) {{
           audioPlayer.style.display = "block";
           audioPlayer.src = item.audio;
           audioPlayer.play().catch(() => {{}});
@@ -740,7 +818,8 @@ def package_scorm_zip(
         zf.writestr("index.html", html_code)
         zf.writestr(PROJECT_DATA_FILENAME, project_data_json.encode("utf-8"))
         for rel in asset_files:
-            zf.write(os.path.join(tmp_dir, rel), arcname=rel)
+            safe_rel = _validate_safe_zip_member(rel)
+            zf.write(os.path.join(tmp_dir, safe_rel), arcname=safe_rel)
 
     zip_buf.seek(0)
     return zip_buf

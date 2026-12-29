@@ -3,6 +3,9 @@ import re
 from docx import Document
 
 
+MAX_DOCX_BYTES = 50 * 1024 * 1024  # 50 MB
+
+
 def normalize_quiz_item(q: dict, num_slides: int) -> dict:
     max_slide = max(1, int(num_slides))
     raw_opts = q.get("options", [])
@@ -311,6 +314,8 @@ def import_quizzes_from_docx(uploaded_file, num_slides: int = 1) -> tuple[list[d
     raw_bytes = uploaded_file.read() if hasattr(uploaded_file, "read") else bytes(uploaded_file)
     if not raw_bytes:
         raise ValueError("Tệp Word (.docx) tải lên bị rỗng.")
+    if len(raw_bytes) > MAX_DOCX_BYTES:
+        raise ValueError("Dung lượng tệp Word (.docx) vượt quá giới hạn cho phép (50 MB).")
 
     try:
         doc = Document(io.BytesIO(raw_bytes))

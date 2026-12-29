@@ -193,8 +193,13 @@ def select_relevant_ref_for_batch(
     return "\n\n".join(txt for _, txt in selected)
 
 
-def _sanitize_error_msg(err: Exception | str) -> str:
-    return re.sub(r"AIza[0-9A-Za-z\-_]{16,}", "AIza***", str(err))
+def _sanitize_error_msg(err: Exception | str, secret_keys: list[str] | None = None) -> str:
+    msg = re.sub(r"AIza[0-9A-Za-z\-_]{16,}", "AIza***", str(err))
+    if secret_keys:
+        for k in secret_keys:
+            if k and len(k) >= 6:
+                msg = msg.replace(k, "***")
+    return msg
 
 
 def _clean_json_text(raw_text: str) -> str:
@@ -333,7 +338,9 @@ def call_gemini_with_fallback(
         if model_not_found:
             continue
 
-    raise RuntimeError(f"Không thể nhận phản hồi từ Gemini AI: {_sanitize_error_msg(last_error)}")
+    raise RuntimeError(
+        f"Không thể nhận phản hồi từ Gemini AI: {_sanitize_error_msg(last_error, api_keys)}"
+    )
 
 
 def _make_content_hash(*parts) -> str:
