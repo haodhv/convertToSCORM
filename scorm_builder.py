@@ -405,11 +405,11 @@ def build_player_html(
     body {{ margin: 0; padding: 12px; box-sizing: border-box; width: 100%; height: 100vh; display: flex; align-items: center; justify-content: center; overflow: hidden; background: #0f172a; color: #f8fafc; }}
     body.fs-active {{ padding: 0; overflow: hidden; }}
     #player-container {{ display: flex; flex-direction: column; width: fit-content; max-width: min(960px, 95vw); max-height: calc(100vh - 24px); border-radius: 12px; border: 1px solid #334155; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35); overflow: hidden; position: relative; background: #ffffff; color: #0f172a; }}
-    header {{ background: linear-gradient(135deg, #1e3a8a, #4c1d95); color: #f8fafc; padding: 10px 20px; display: flex; justify-content: space-between; align-items: center; gap: 16px; border-bottom: 1px solid #334155; flex-shrink: 0; }}
-    header h1 {{ font-size: 16px; font-weight: 600; color: #f8fafc; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
-    .progress-text {{ font-size: 14px; color: #cbd5e1; white-space: nowrap; flex-shrink: 0; }}
+    header {{ background: linear-gradient(135deg, #1e3a8a, #4c1d95); color: #f8fafc; height: 42px; padding: 0 16px; display: flex; justify-content: space-between; align-items: center; gap: 16px; border-bottom: 1px solid #334155; flex-shrink: 0; }}
+    header h1 {{ font-size: 15px; font-weight: 600; color: #f8fafc; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
+    .progress-text {{ font-size: 13px; color: #cbd5e1; white-space: nowrap; flex-shrink: 0; }}
     #slide-stage {{ flex: 1; min-height: 0; padding: 0; display: flex; align-items: center; justify-content: center; overflow: hidden; position: relative; background: #ffffff; }}
-    #slide-stage img {{ position: relative; z-index: 1; display: block; max-width: 100%; max-height: calc(100vh - 130px); width: auto; height: auto; object-fit: contain; background: #ffffff; }}
+    #slide-stage img {{ position: relative; z-index: 1; display: block; max-width: 100%; max-height: calc(100vh - 116px); width: auto; height: auto; object-fit: contain; background: #ffffff; }}
     #player-container:fullscreen,
     #player-container:-webkit-full-screen,
     #player-container:-moz-full-screen,
@@ -424,14 +424,14 @@ def build_player_html(
     #player-container:-ms-fullscreen #slide-stage,
     :fullscreen #player-container #slide-stage,
     :-webkit-full-screen #player-container #slide-stage,
-    #player-container.is-fullscreen #slide-stage {{ flex: 1; min-height: 0; padding: 8px; display: flex; align-items: center; justify-content: center; background: #0f172a; overflow: hidden; }}
+    #player-container.is-fullscreen #slide-stage {{ flex: 1; min-height: 0; padding: 0; display: flex; align-items: center; justify-content: center; background: #0f172a; overflow: hidden; }}
     #player-container:fullscreen #slide-stage img,
     #player-container:-webkit-full-screen #slide-stage img,
     #player-container:-moz-full-screen #slide-stage img,
     #player-container:-ms-fullscreen #slide-stage img,
     :fullscreen #player-container #slide-stage img,
     :-webkit-full-screen #player-container #slide-stage img,
-    #player-container.is-fullscreen #slide-stage img {{ width: auto; height: auto; max-width: 100vw; max-height: calc(100vh - 105px); object-fit: contain; background: transparent; border-radius: 6px; }}
+    #player-container.is-fullscreen #slide-stage img {{ width: auto; height: auto; max-width: 100vw; max-height: calc(100vh - 94px); object-fit: contain; background: transparent; border-radius: 0; }}
     .start-overlay {{ position: absolute; inset: 0; background: rgba(15, 23, 42, 0.92); backdrop-filter: blur(6px); display: flex; align-items: center; justify-content: center; z-index: 50; padding: 20px; overflow-y: auto; }}
     .start-card {{ background: #1e293b; border: 1px solid #334155; border-radius: 16px; padding: 32px 28px; max-width: 480px; width: 100%; text-align: center; box-shadow: 0 20px 45px rgba(0,0,0,0.45); }}
     .start-card h2 {{ font-size: 20px; margin-bottom: 10px; color: #f8fafc; }}
@@ -461,15 +461,15 @@ def build_player_html(
     .quiz-feedback.ok {{ background: rgba(5, 150, 105, 0.2); border: 1px solid #10b981; color: #6ee7b7; }}
     .quiz-feedback.err {{ background: rgba(220, 38, 38, 0.2); border: 1px solid #ef4444; color: #fca5a5; }}
     .quiz-result {{ margin-top: 16px; padding: 16px; border-radius: 8px; font-weight: 600; font-size: 15px; line-height: 1.5; display: none; }}
-    footer {{ background: #1e293b; color: #f8fafc; padding: 10px 20px; display: flex; justify-content: space-between; align-items: center; gap: 12px; border-top: 1px solid #334155; flex-wrap: wrap; flex-shrink: 0; }}
-    .controls {{ display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }}
-    .footer-right {{ display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }}
-    .brand-note {{ font-size: 12px; color: #94a3b8; }}
+    footer {{ position: relative; height: 50px; flex-shrink: 0; padding: 0 12px; background: #1e293b; color: #f8fafc; display: flex; flex-wrap: nowrap; justify-content: space-between; align-items: center; gap: 8px; border-top: 1px solid #334155; }}
+    .controls {{ display: flex; flex-wrap: nowrap; gap: 6px; align-items: center; flex-shrink: 0; }}
+    .footer-right {{ display: flex; flex-wrap: nowrap; align-items: center; gap: 8px; min-width: 0; flex-shrink: 1; }}
     button {{ background: linear-gradient(135deg, #1d4ed8, #7c3aed); color: white; border: none; padding: 8px 16px; border-radius: 8px; cursor: pointer; font-size: 14px; font-weight: 500; }}
+    footer button {{ white-space: nowrap; padding: 6px 11px; font-size: 13px; flex-shrink: 0; }}
     button:hover:not(:disabled) {{ filter: brightness(1.08); }}
     button:disabled {{ background: #475569; cursor: not-allowed; opacity: 0.7; }}
     button.secondary {{ background: #334155; }}
-    audio {{ height: 36px; max-width: 240px; }}
+    audio {{ height: 34px; max-width: 250px; min-width: 180px; width: 100%; flex-shrink: 1; }}
   </style>
 </head>
 <body>
@@ -510,7 +510,6 @@ def build_player_html(
     </div>
     <div class="footer-right">
       <audio id="audioPlayer" controls preload="auto"></audio>
-      <span class="brand-note">Bài giảng điện tử SCORM 2004</span>
     </div>
   </footer>
   </div>
