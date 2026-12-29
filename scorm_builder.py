@@ -401,21 +401,22 @@ def build_player_html(
   <title>{safe_title}</title>
   <style>
     * {{ box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }}
-    html, body {{ width: 100%; min-height: 100%; margin: 0; padding: 0; background: #e2e8f0; color: #0f172a; overflow-x: hidden; overflow-y: auto; }}
-    body.fs-active {{ overflow: hidden; }}
-    #player-container {{ width: calc(100% - 24px); max-width: 1024px; margin: 16px auto; border-radius: 12px; border: 1px solid #cbd5e1; box-shadow: 0 12px 32px rgba(15, 23, 42, 0.14); display: flex; flex-direction: column; overflow: hidden; position: relative; background: #ffffff; color: #0f172a; }}
-    header {{ background: linear-gradient(135deg, #1e3a8a, #4c1d95); color: #f8fafc; padding: 10px 20px; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #334155; flex-shrink: 0; }}
-    header h1 {{ font-size: 16px; font-weight: 600; color: #f8fafc; }}
-    .progress-text {{ font-size: 14px; color: #cbd5e1; }}
-    #slide-stage {{ width: 100%; height: auto; padding: 0; display: flex; align-items: center; justify-content: center; overflow: hidden; position: relative; background: #ffffff; }}
-    #slide-stage img {{ position: relative; z-index: 1; display: block; width: 100%; height: auto; max-width: 100%; object-fit: contain; background: #ffffff; }}
+    html {{ width: 100%; height: 100%; margin: 0; padding: 0; }}
+    body {{ margin: 0; padding: 12px; box-sizing: border-box; width: 100%; height: 100vh; display: flex; align-items: center; justify-content: center; overflow: hidden; background: #0f172a; color: #f8fafc; }}
+    body.fs-active {{ padding: 0; overflow: hidden; }}
+    #player-container {{ display: flex; flex-direction: column; width: fit-content; max-width: min(960px, 95vw); max-height: calc(100vh - 24px); border-radius: 12px; border: 1px solid #334155; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35); overflow: hidden; position: relative; background: #ffffff; color: #0f172a; }}
+    header {{ background: linear-gradient(135deg, #1e3a8a, #4c1d95); color: #f8fafc; padding: 10px 20px; display: flex; justify-content: space-between; align-items: center; gap: 16px; border-bottom: 1px solid #334155; flex-shrink: 0; }}
+    header h1 {{ font-size: 16px; font-weight: 600; color: #f8fafc; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
+    .progress-text {{ font-size: 14px; color: #cbd5e1; white-space: nowrap; flex-shrink: 0; }}
+    #slide-stage {{ flex: 1; min-height: 0; padding: 0; display: flex; align-items: center; justify-content: center; overflow: hidden; position: relative; background: #ffffff; }}
+    #slide-stage img {{ position: relative; z-index: 1; display: block; max-width: 100%; max-height: calc(100vh - 130px); width: auto; height: auto; object-fit: contain; background: #ffffff; }}
     #player-container:fullscreen,
     #player-container:-webkit-full-screen,
     #player-container:-moz-full-screen,
     #player-container:-ms-fullscreen,
     :fullscreen #player-container,
     :-webkit-full-screen #player-container,
-    #player-container.is-fullscreen {{ width: 100vw; height: 100vh; max-width: none; margin: 0; border-radius: 0; border: none; box-shadow: none; display: flex; flex-direction: column; overflow: hidden; background: #0f172a; color: #f8fafc; }}
+    #player-container.is-fullscreen {{ width: 100vw; height: 100vh; max-width: 100vw; max-height: 100vh; margin: 0; border-radius: 0; border: none; box-shadow: none; display: flex; flex-direction: column; overflow: hidden; background: #0f172a; color: #f8fafc; }}
     #player-container.is-fullscreen {{ position: fixed; inset: 0; z-index: 99999; }}
     #player-container:fullscreen #slide-stage,
     #player-container:-webkit-full-screen #slide-stage,
@@ -423,31 +424,31 @@ def build_player_html(
     #player-container:-ms-fullscreen #slide-stage,
     :fullscreen #player-container #slide-stage,
     :-webkit-full-screen #player-container #slide-stage,
-    #player-container.is-fullscreen #slide-stage {{ flex: 1; min-height: 0; height: auto; padding: 12px; display: flex; align-items: center; justify-content: center; background: #0f172a; overflow: hidden; }}
+    #player-container.is-fullscreen #slide-stage {{ flex: 1; min-height: 0; padding: 8px; display: flex; align-items: center; justify-content: center; background: #0f172a; overflow: hidden; }}
     #player-container:fullscreen #slide-stage img,
     #player-container:-webkit-full-screen #slide-stage img,
     #player-container:-moz-full-screen #slide-stage img,
     #player-container:-ms-fullscreen #slide-stage img,
     :fullscreen #player-container #slide-stage img,
     :-webkit-full-screen #player-container #slide-stage img,
-    #player-container.is-fullscreen #slide-stage img {{ width: 100%; height: 100%; max-width: 100%; max-height: 100%; object-fit: contain; background: transparent; border-radius: 8px; }}
+    #player-container.is-fullscreen #slide-stage img {{ width: auto; height: auto; max-width: 100vw; max-height: calc(100vh - 105px); object-fit: contain; background: transparent; border-radius: 6px; }}
     .start-overlay {{ position: absolute; inset: 0; background: rgba(15, 23, 42, 0.92); backdrop-filter: blur(6px); display: flex; align-items: center; justify-content: center; z-index: 50; padding: 20px; overflow-y: auto; }}
     .start-card {{ background: #1e293b; border: 1px solid #334155; border-radius: 16px; padding: 32px 28px; max-width: 480px; width: 100%; text-align: center; box-shadow: 0 20px 45px rgba(0,0,0,0.45); }}
     .start-card h2 {{ font-size: 20px; margin-bottom: 10px; color: #f8fafc; }}
     .start-card p {{ font-size: 14px; color: #cbd5e1; line-height: 1.5; margin-bottom: 22px; }}
     .start-btn {{ background: linear-gradient(135deg, #1d4ed8, #7c3aed); color: #fff; border: none; padding: 12px 28px; border-radius: 10px; font-size: 16px; font-weight: 700; cursor: pointer; }}
     .start-btn:hover {{ filter: brightness(1.08); }}
-    .caption-box {{ position: absolute; bottom: 14px; left: 50%; transform: translateX(-50%); background: rgba(15, 23, 42, 0.90); backdrop-filter: blur(6px); color: #f8fafc; padding: 12px 20px; border-radius: 10px; max-width: 88%; width: min(860px, 92%); max-height: 28vh; overflow-y: auto; font-size: 15px; line-height: 1.58; text-align: left; border: 1px solid rgba(148, 163, 184, 0.4); box-shadow: 0 10px 28px rgba(0,0,0,0.5); white-space: pre-wrap; word-wrap: break-word; display: none; z-index: 30; }}
+    .caption-box {{ position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%); background: rgba(15, 23, 42, 0.90); backdrop-filter: blur(6px); color: #f8fafc; padding: 10px 18px; border-radius: 10px; max-width: 92%; width: min(820px, 92%); max-height: 26vh; overflow-y: auto; font-size: 15px; line-height: 1.55; text-align: left; border: 1px solid rgba(148, 163, 184, 0.4); box-shadow: 0 10px 28px rgba(0,0,0,0.5); white-space: pre-wrap; word-wrap: break-word; display: none; z-index: 30; }}
     .caption-box.empty {{ text-align: center; color: #cbd5e1; font-style: italic; }}
     button.secondary.active {{ background: #059669; color: #ffffff; }}
-    .slide-summary-banner {{ position: absolute; top: 18px; left: 50%; transform: translateX(-50%); background: rgba(5, 150, 105, 0.94); border: 1px solid #34d399; color: #ecfdf5; padding: 10px 18px; border-radius: 8px; max-width: 85%; font-size: 14px; font-weight: 600; text-align: center; display: none; z-index: 25; }}
+    .slide-summary-banner {{ position: absolute; top: 14px; left: 50%; transform: translateX(-50%); background: rgba(5, 150, 105, 0.94); border: 1px solid #34d399; color: #ecfdf5; padding: 10px 18px; border-radius: 8px; max-width: 88%; font-size: 14px; font-weight: 600; text-align: center; display: none; z-index: 25; }}
     .slide-summary-banner.failed {{ background: rgba(127, 29, 29, 0.94); border-color: #ef4444; color: #fee2e2; }}
-    .quiz-container {{ background: #1e293b; color: #f8fafc; padding: 26px; margin: 24px 20px; border-radius: 12px; max-width: 760px; width: calc(100% - 40px); max-height: 100%; overflow-y: auto; border: 1px solid #334155; display: none; }}
+    .quiz-container {{ background: #1e293b; color: #f8fafc; padding: 24px; margin: 16px; border-radius: 12px; width: min(760px, 90vw); max-height: calc(100vh - 150px); overflow-y: auto; border: 1px solid #334155; display: none; }}
     #player-container:fullscreen .quiz-container,
     #player-container:-webkit-full-screen .quiz-container,
     :fullscreen #player-container .quiz-container,
     :-webkit-full-screen #player-container .quiz-container,
-    #player-container.is-fullscreen .quiz-container {{ margin: 0; width: 100%; }}
+    #player-container.is-fullscreen .quiz-container {{ margin: 0; width: min(820px, 94vw); max-height: calc(100vh - 130px); }}
     .quiz-container h2 {{ margin-bottom: 14px; font-size: 19px; color: #38bdf8; }}
     .question-text {{ font-size: 17px; font-weight: 600; line-height: 1.5; margin-bottom: 16px; color: #f8fafc; }}
     .quiz-options {{ display: flex; flex-direction: column; gap: 10px; }}
