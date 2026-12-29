@@ -125,12 +125,22 @@ def build_scorm_steps(
             quizzes_after_slide[num_slides].append((q_idx, q))
 
     for s_idx, s_meta in enumerate(slides_meta):
+        narration_txt = str(
+            s_meta.get("narration")
+            or s_meta.get("subtitle")
+            or s_meta.get("note")
+            or s_meta.get("script")
+            or s_meta.get("notes")
+            or ""
+        ).strip()
         steps.append({
             "type": "slide",
             "slideIndex": s_idx,
             "image": s_meta["image"],
             "audio": s_meta.get("audio"),
-            "note": s_meta.get("note", ""),
+            "note": narration_txt,
+            "narration": narration_txt,
+            "subtitle": narration_txt,
         })
         for q_idx, q in quizzes_after_slide.get(s_idx + 1, []):
             steps.append({
@@ -392,14 +402,14 @@ def build_player_html(
     header h1 {{ font-size: 16px; font-weight: 600; }}
     .progress-text {{ font-size: 14px; color: #cbd5e1; }}
     main {{ flex: 1; display: flex; align-items: center; justify-content: center; padding: 16px; overflow-y: auto; position: relative; }}
-    main img {{ max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 8px; box-shadow: 0 10px 25px rgba(0,0,0,0.5); background: #fff; }}
+    main img {{ position: relative; z-index: 1; max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 8px; box-shadow: 0 10px 25px rgba(0,0,0,0.5); background: #fff; }}
     .start-overlay {{ position: fixed; inset: 0; background: rgba(15, 23, 42, 0.92); backdrop-filter: blur(6px); display: flex; align-items: center; justify-content: center; z-index: 50; padding: 20px; }}
     .start-card {{ background: #1e293b; border: 1px solid #334155; border-radius: 16px; padding: 32px 28px; max-width: 480px; width: 100%; text-align: center; box-shadow: 0 20px 45px rgba(0,0,0,0.45); }}
     .start-card h2 {{ font-size: 20px; margin-bottom: 10px; color: #f8fafc; }}
     .start-card p {{ font-size: 14px; color: #cbd5e1; line-height: 1.5; margin-bottom: 22px; }}
     .start-btn {{ background: linear-gradient(135deg, #1d4ed8, #7c3aed); color: #fff; border: none; padding: 12px 28px; border-radius: 10px; font-size: 16px; font-weight: 700; cursor: pointer; }}
     .start-btn:hover {{ filter: brightness(1.08); }}
-    .caption-box {{ position: absolute; bottom: 18px; left: 50%; transform: translateX(-50%); background: rgba(15, 23, 42, 0.88); backdrop-filter: blur(6px); color: #f8fafc; padding: 12px 18px; border-radius: 10px; max-width: 84%; width: min(760px, 88%); max-height: 28vh; overflow-y: auto; font-size: 15px; line-height: 1.55; text-align: left; border: 1px solid rgba(148, 163, 184, 0.35); box-shadow: 0 8px 24px rgba(0,0,0,0.4); white-space: pre-wrap; word-wrap: break-word; display: none; z-index: 6; }}
+    .caption-box {{ position: fixed; bottom: 72px; left: 50%; transform: translateX(-50%); background: rgba(15, 23, 42, 0.90); backdrop-filter: blur(6px); color: #f8fafc; padding: 12px 20px; border-radius: 10px; max-width: 86%; width: min(820px, 90vw); max-height: 28vh; overflow-y: auto; font-size: 15px; line-height: 1.58; text-align: left; border: 1px solid rgba(148, 163, 184, 0.4); box-shadow: 0 10px 28px rgba(0,0,0,0.5); white-space: pre-wrap; word-wrap: break-word; display: none; z-index: 30; }}
     .caption-box.empty {{ text-align: center; color: #cbd5e1; font-style: italic; }}
     button.secondary.active {{ background: #059669; color: #ffffff; }}
     .slide-summary-banner {{ position: absolute; top: 18px; left: 50%; transform: translateX(-50%); background: rgba(5, 150, 105, 0.94); border: 1px solid #34d399; color: #ecfdf5; padding: 10px 18px; border-radius: 8px; max-width: 85%; font-size: 14px; font-weight: 600; text-align: center; display: none; z-index: 5; }}
@@ -491,7 +501,8 @@ def build_player_html(
 
     let currentIndex = 0;
     let maxVisited = 0;
-    let showCaption = false;
+    let showCaption = true;
+    let userToggledCaption = false;
     let scormTerminated = false;
     let lessonFinished = false;
     let lessonStarted = false;
@@ -991,7 +1002,7 @@ def build_player_html(
 
     function getSlideCaptionText(item) {{
       if (!item || item.type !== "slide") return "";
-      const raw = item.note || item.narration || item.script || item.transcript || item.notes || "";
+      const raw = item.subtitle || item.narration || item.note || item.script || item.transcript || item.notes || "";
       return String(raw).trim();
     }}
 
@@ -999,7 +1010,7 @@ def build_player_html(
       if (!captionBox || !captionBtn) return;
       captionBtn.classList.toggle("active", showCaption);
       captionBtn.setAttribute("aria-pressed", showCaption ? "true" : "false");
-      captionBtn.textContent = showCaption ? "💬 Phụ đề: Bật" : "💬 Phụ đề";
+      captionBtn.textContent = showCaption ? "💬 Phụ đề: Bật" : "💬 Phụ đề: Tắt";
 
       if (!showCaption || !item || item.type !== "slide") {{
         captionBox.style.display = "none";
@@ -1009,15 +1020,20 @@ def build_player_html(
       if (txt) {{
         captionBox.classList.remove("empty");
         captionBox.textContent = txt;
-      }} else {{
+        captionBox.scrollTop = 0;
+        captionBox.style.display = "block";
+      }} else if (userToggledCaption) {{
         captionBox.classList.add("empty");
         captionBox.textContent = "Slide này không có lời thuyết minh.";
+        captionBox.scrollTop = 0;
+        captionBox.style.display = "block";
+      }} else {{
+        captionBox.style.display = "none";
       }}
-      captionBox.scrollTop = 0;
-      captionBox.style.display = "block";
     }}
 
     function toggleCaption() {{
+      userToggledCaption = true;
       showCaption = !showCaption;
       updateCaptionUI(steps[currentIndex]);
     }}

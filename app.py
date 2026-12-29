@@ -2060,9 +2060,13 @@ else:
                                             f"Trang {idx + 1}: Không tải được model Piper AI nên đã chuyển sang {used_eng}."
                                         )
 
-                                slides_meta.append(
-                                    {"image": img_rel, "audio": audio_rel, "note": note_txt}
-                                )
+                                slides_meta.append({
+                                    "image": img_rel,
+                                    "audio": audio_rel,
+                                    "note": note_txt,
+                                    "narration": note_txt,
+                                    "subtitle": note_txt,
+                                })
                                 project_slides_meta.append({
                                     "index": idx,
                                     "image": img_rel,
