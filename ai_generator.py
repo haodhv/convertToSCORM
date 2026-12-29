@@ -27,6 +27,35 @@ _VI_STOPWORDS = {
     "qua", "bài", "chương", "phần", "mục", "slide", "trang", "hình", "bảng",
 }
 
+_EN_STOPWORDS = {
+    "the", "and", "for", "that", "this", "with", "from", "are", "was", "were",
+    "have", "has", "had", "not", "but", "can", "will", "into", "more", "than",
+    "such", "when", "where", "how", "what", "which", "their", "these", "those",
+    "also", "used", "using", "each", "other", "some", "only", "most", "about",
+    "between", "through", "during", "before", "after", "above", "below", "page",
+    "figure", "table", "chapter", "section", "slide", "unit", "lesson",
+}
+
+_STOPWORDS = _VI_STOPWORDS | _EN_STOPWORDS
+
+DETAIL_LEVEL_INSTRUCTIONS = {
+    "standard": (
+        "MỨC ĐỘ TIÊU CHUẨN (150–250 từ/slide nội dung, tương đương 45–75 giây giảng bài; "
+        "riêng slide tiêu đề mở đầu hoặc slide cảm ơn kết thúc khoảng 60–100 từ): "
+        "Giải thích đầy đủ, rõ ràng từng ý trên slide dựa trên định nghĩa, cơ chế và ví dụ từ tài liệu tham khảo."
+    ),
+    "deep": (
+        "MỨC ĐỘ CHUYÊN SÂU / GIẢNG KỸ (250–400 từ/slide nội dung, tương đương 75–120 giây giảng bài; "
+        "riêng slide tiêu đề mở đầu hoặc slide cảm ơn kết thúc khoảng 70–110 từ): "
+        "Phân tích cặn kẽ mọi chi tiết, làm rõ bản chất, quy trình, số liệu, so sánh và ví dụ minh họa có trong tài liệu tham khảo."
+    ),
+    "concise": (
+        "MỨC ĐỘ NGẮN GỌN (80–120 từ/slide nội dung, tương đương 25–40 giây giảng bài; "
+        "riêng slide mở đầu/kết thúc khoảng 50–80 từ): "
+        "Tóm tắt súc tích các ý trọng tâm từ slide và tài liệu tham khảo nhưng vẫn diễn giải trọn vẹn, tự nhiên."
+    ),
+}
+
 FREE_GEMINI_MODELS = [
     "gemini-2.5-flash",
     "gemini-3.5-flash-lite",
@@ -67,11 +96,11 @@ def extract_reference_details(uploaded_files) -> tuple[str, list[dict]]:
             elif name_lower.endswith(".pdf"):
                 with fitz.open(stream=f.read(), filetype="pdf") as pdf_doc:
                     parts = []
-                    for page in pdf_doc:
+                    for p_idx, page in enumerate(pdf_doc):
                         p_txt = page.get_text("text").strip()
                         if p_txt:
-                            parts.append(p_txt)
-                    text = "\n".join(parts)
+                            parts.append(f"--- Trang {p_idx + 1} ---\n{p_txt}")
+                    text = "\n\n".join(parts)
         except Exception as e:
             err_msg = str(e)
 
@@ -85,29 +114,64 @@ def extract_reference_details(uploaded_files) -> tuple[str, list[dict]]:
             all_chunks.append(f"=== TÀI LIỆU THAM KHẢO: {f.name} ===\n{clean_t}")
 
     combined = "\n\n".join(all_chunks)
-    return combined[:200000], file_stats
+    return combined[:350000], file_stats
 
 
 def _tokenize_and_bigrams(text: str) -> tuple[list[str], set[str]]:
-    tokens = [w.lower() for w in re.findall(r"\w{2,}", text) if w.lower() not in _VI_STOPWORDS]
+    tokens = [w.lower() for w in re.findall(r"\w{2,}", text) if w.lower() not in _STOPWORDS]
     bigrams = {f"{tokens[i]} {tokens[i + 1]}" for i in range(len(tokens) - 1)}
     return tokens, bigrams
 
 
-def _build_ref_chunks(ref_text: str, chunk_size: int = 650) -> list[dict]:
-    raw_lines = [ln.strip() for ln in ref_text.splitlines() if ln.strip()]
+def _extract_ref_outline(ref_text: str, max_chars: int = 2500) -> str:
+    """Rút trích tóm tắt cấu trúc chung (tiêu đề chương/mục) của tài liệu tham khảo dài."""
+    if not ref_text.strip():
+        return ""
+    heading_re = re.compile(
+        r"^(?:===|---|chương\s+\d+|chapter\s+\d+|phần\s+\d+|part\s+\d+|section\s+\d+|mục\s+\d+|\d+(?:\.\d+){0,2}\s+[A-ZÀ-Ỹ])",
+        re.IGNORECASE,
+    )
+    outline_lines = []
+    total_len = 0
+    for raw_ln in ref_text.splitlines():
+        ln = raw_ln.strip()
+        if not ln or len(ln) > 140:
+            continue
+        if heading_re.match(ln):
+            if total_len + len(ln) + 1 > max_chars:
+                break
+            outline_lines.append(ln)
+            total_len += len(ln) + 1
+    return "\n".join(outline_lines)
+
+
+def _build_ref_chunks(ref_text: str, chunk_size: int = 800) -> list[dict]:
+    raw_lines: list[str] = []
+    for raw_ln in ref_text.splitlines():
+        ln = raw_ln.strip()
+        if not ln:
+            continue
+        while len(ln) > chunk_size:
+            cut = ln.rfind(" ", 0, chunk_size)
+            if cut <= chunk_size // 2:
+                cut = chunk_size
+            raw_lines.append(ln[:cut].strip())
+            ln = ln[cut:].strip()
+        if ln:
+            raw_lines.append(ln)
+
     chunks = []
     buf = []
     buf_len = 0
     for ln in raw_lines:
-        buf.append(ln)
-        buf_len += len(ln) + 1
-        if buf_len >= chunk_size:
+        if buf and buf_len + len(ln) + 1 > chunk_size:
             txt = "\n".join(buf)
             tokens, bigrams = _tokenize_and_bigrams(txt)
             chunks.append({"text": txt, "words": set(tokens), "bigrams": bigrams})
             buf = []
             buf_len = 0
+        buf.append(ln)
+        buf_len += len(ln) + 1
     if buf:
         txt = "\n".join(buf)
         tokens, bigrams = _tokenize_and_bigrams(txt)
@@ -287,13 +351,15 @@ def build_hybrid_api_keys(user_api_key: str) -> list[str]:
 
 
 GROUNDING_SYSTEM_INSTRUCTION = (
-    "Bạn là trợ lý biên soạn lời giảng E-Learning trung thực tuyệt đối. "
-    "QUY TẮC TỐI THƯỢNG: Chỉ được phép sử dụng duy nhất thông tin có trong nội dung Slide "
-    "và Tài liệu đính kèm được cung cấp để biên soạn lời giảng. "
-    "Tuyệt đối KHÔNG tự suy diễn, KHÔNG bổ sung kiến thức bên ngoài, KHÔNG bịa số liệu/ví dụ "
-    "và KHÔNG sử dụng thông tin trên internet không có trong tài liệu được cung cấp. "
-    "Nếu một slide ít chữ và không có thông tin tương ứng trong tài liệu, chỉ diễn đạt ngắn gọn "
-    "đúng những gì xuất hiện trên slide đó."
+    "Bạn là giảng viên đại học Việt Nam giàu kinh nghiệm sư phạm, biên soạn lời thuyết minh E-Learning trung thực tuyệt đối. "
+    "QUY TẮC TỐI THƯỢNG: "
+    "1) Chỉ được phép sử dụng duy nhất thông tin có trong nội dung Slide (chữ và hình ảnh) và Tài liệu tham khảo đính kèm được cung cấp. "
+    "Tuyệt đối KHÔNG tự suy diễn, KHÔNG bổ sung kiến thức bên ngoài, KHÔNG bịa số liệu/ví dụ không có trong tài liệu. "
+    "2) Nếu Slide hoặc Tài liệu tham khảo viết bằng tiếng Anh (hoặc ngôn ngữ khác), bắt buộc dịch nghĩa và diễn giải TOÀN BỘ lời thuyết minh "
+    "sang tiếng Việt chuẩn mực, tự nhiên như đang giảng bài trực tiếp trên lớp; có thể giữ thuật ngữ chuyên ngành tiếng Anh phổ biến "
+    "(như Machine Learning, CPU, API...) kèm giải thích tiếng Việt dễ hiểu. "
+    "3) Cấm chỉ đọc lại hoặc dịch khô cứng từng gạch đầu dòng trên slide — phải kết hợp tài liệu tham khảo để giảng giải cặn kẽ, mạch lạc, "
+    "đủ độ dài yêu cầu và hoàn toàn không dùng ký hiệu markdown."
 )
 
 
@@ -398,6 +464,7 @@ def generate_ai_narrations(
     add_intro_outro: bool = True,
     progress_callback=None,
     slide_images: list[bytes] | None = None,
+    detail_level: str = "standard",
 ) -> tuple[list[str], set[str]]:
     if not slide_texts:
         return [], set()
@@ -410,6 +477,9 @@ def generate_ai_narrations(
             "Vui lòng tải thêm tài liệu tham khảo (PDF/Word/TXT) hoặc nhập lời giảng từ file Word."
         )
 
+    detail_key = detail_level if detail_level in DETAIL_LEVEL_INSTRUCTIONS else "standard"
+    detail_rule = DETAIL_LEVEL_INSTRUCTIONS[detail_key]
+
     cache = get_shared_ai_cache()
     img_sig = (
         [hashlib.sha1(b[:2048]).hexdigest()[:10] if b else "" for b in slide_images]
@@ -417,7 +487,7 @@ def generate_ai_narrations(
         else []
     )
     cache_key = "narr_" + _make_content_hash(
-        slide_texts, ref_text, style_instruction, add_intro_outro, img_sig
+        slide_texts, ref_text, style_instruction, add_intro_outro, img_sig, detail_key
     )
     cached = cache.get(cache_key)
     if cached:
@@ -428,8 +498,11 @@ def generate_ai_narrations(
     total_slides = len(slide_texts)
     results = [""] * total_slides
     used_models = set()
-    batch_size = 15
-    ref_chunks = _build_ref_chunks(ref_text) if ref_text.strip() else []
+    batch_size = 8
+    clean_ref = ref_text.strip()
+    is_short_ref = bool(clean_ref) and len(clean_ref) <= 30000
+    ref_chunks = _build_ref_chunks(clean_ref, chunk_size=800) if (clean_ref and not is_short_ref) else []
+    ref_outline = _extract_ref_outline(clean_ref) if (clean_ref and not is_short_ref) else ""
 
     for start_idx in range(0, total_slides, batch_size):
         end_idx = min(start_idx + batch_size, total_slides)
@@ -442,55 +515,65 @@ def generate_ai_narrations(
         slides_payload = []
         for idx in range(start_idx, end_idx):
             raw_s = slide_texts[idx].strip()
-            matched_ref = _search_ref_for_slide(raw_s, ref_chunks) if ref_chunks else ""
+            matched_ref = _search_ref_for_slide(raw_s, ref_chunks, max_chars=5000) if ref_chunks else ""
             slide_entry = {
                 "slide_number": idx + 1,
-                "slide_content": raw_s if raw_s else "(Slide chỉ có hình ảnh/sơ đồ hoặc tiêu đề ngắn)",
+                "slide_content": raw_s if raw_s else "(Slide chủ yếu là hình ảnh/sơ đồ/bảng biểu — xem ảnh đính kèm nếu có)",
             }
             if matched_ref:
                 slide_entry["matched_reference"] = matched_ref
             slides_payload.append(slide_entry)
 
-        has_per_slide_ref = any("matched_reference" in item for item in slides_payload)
-        ref_budget = 12000 if has_per_slide_ref else 22000
-        relevant_ref = select_relevant_ref_for_batch(
-            ref_text, slides_payload, ref_chunks=ref_chunks, max_chars=ref_budget
-        )
+        if is_short_ref:
+            relevant_ref = clean_ref
+        elif clean_ref:
+            has_per_slide_ref = any("matched_reference" in item for item in slides_payload)
+            ref_budget = 18000 if has_per_slide_ref else 28000
+            relevant_ref = select_relevant_ref_for_batch(
+                clean_ref, slides_payload, ref_chunks=ref_chunks, max_chars=ref_budget
+            )
+        else:
+            relevant_ref = ""
 
         if relevant_ref.strip():
-            ref_block = f"""NGUỒN TÀI LIỆU THAM KHẢO ĐÍNH KÈM (CƠ SỞ DUY NHẤT BẮT BUỘC):
-{relevant_ref}
-
-NHIỆM VỤ ĐỐI CHIẾU NGHIÊM NGẶT (STRICT GROUNDING):
-- Mỗi phần tử trong danh sách slide gồm "slide_content" (nội dung gốc trên trang chiếu) và có thể kèm "matched_reference" (đoạn trích khớp trực tiếp từ tài liệu tham khảo).
-- CHỈ ĐƯỢC PHÉP sử dụng duy nhất thông tin có trong "slide_content", "matched_reference" và NGUỒN TÀI LIỆU THAM KHẢO ĐÍNH KÈM ở trên.
-- Tuyệt đối KHÔNG tự suy diễn, KHÔNG bổ sung kiến thức bên ngoài, KHÔNG tự bịa số liệu/ví dụ hoặc lấy thông tin từ internet không có trong tài liệu.
-- Nếu ý trên slide có giải thích chi tiết trong tài liệu tham khảo thì trình bày rõ ràng, trung thực theo đúng tài liệu đó."""
+            outline_section = (
+                f"CẤU TRÚC CHUNG CỦA TÀI LIỆU THAM KHẢO:\n{ref_outline}\n\n"
+                if ref_outline
+                else ""
+            )
+            ref_block = f"""{outline_section}NGUỒN TÀI LIỆU THAM KHẢO ĐÍNH KÈM (CƠ SỞ DUY NHẤT BẮT BUỘC — HỖ TRỢ TIẾNG VIỆT & TIẾNG ANH):
+{relevant_ref}"""
         else:
             ref_block = (
-                "Không có tài liệu tham khảo đính kèm. CHỈ ĐƯỢC PHÉP sử dụng duy nhất nội dung chữ có trên từng Slide "
-                "dưới đây để diễn đạt lại thành văn nói tự nhiên. Tuyệt đối KHÔNG tự suy diễn hay bổ sung kiến thức bên ngoài."
+                "Không có tài liệu tham khảo đính kèm. CHỈ ĐƯỢC PHÉP sử dụng duy nhất nội dung chữ và hình ảnh có trên từng Slide "
+                "dưới đây để diễn đạt, chuyển ngữ (nếu là tiếng Anh) và giảng giải tự nhiên bằng tiếng Việt. Tuyệt đối KHÔNG tự bịa kiến thức ngoài."
             )
 
         intro_outro_rule = ""
         if add_intro_outro:
             if start_idx == 0:
-                intro_outro_rule += "- Riêng Slide 1: mở đầu bằng lời chào thân thiện tới người học và giới thiệu tên bài học theo đúng nội dung Slide 1.\n"
+                intro_outro_rule += "- Riêng Slide 1: mở đầu bằng lời chào thân thiện tới người học và giới thiệu tên bài học (khoảng 60–100 từ) theo đúng nội dung Slide 1.\n"
             if end_idx == total_slides:
-                intro_outro_rule += f"- Riêng Slide {total_slides}: tóm tắt ngắn gọn đúng nội dung có trên slide và gửi lời cảm ơn người học đã theo dõi.\n"
+                intro_outro_rule += f"- Riêng Slide {total_slides}: tóm tắt thông điệp cốt lõi có trên bài giảng và gửi lời cảm ơn người học (khoảng 60–100 từ).\n"
 
-        prompt = f"""Bạn là giảng viên đang biên soạn bản thuyết minh (kịch bản đọc audio) cho bài giảng điện tử E-Learning gồm {total_slides} slide.
+        prompt = f"""Bạn là giảng viên đại học Việt Nam đang biên soạn lời thuyết minh (kịch bản đọc audio TTS) cho bài giảng điện tử E-Learning gồm {total_slides} slide.
 
 {ref_block}
+
+YÊU CẦU ĐỘ DÀI & MỨC ĐỘ CHI TIẾT:
+{detail_rule}
 
 YÊU CẦU PHONG CÁCH GIẢNG:
 {style_instruction}
 
-QUY TẮC BẮT BUỘC:
-1. Chỉ được phép sử dụng duy nhất thông tin có trong nội dung Slide và Tài liệu đính kèm được cung cấp dưới đây để biên soạn lời giảng. Tuyệt đối KHÔNG tự suy diễn, KHÔNG bổ sung kiến thức bên ngoài hoặc thông tin trên internet không có trong tài liệu.
-2. Viết bằng tiếng Việt chuẩn mực, văn nói mạch lạc, giữ đúng thuật ngữ có trong tài liệu (nếu có công thức/ký hiệu thì đọc thành lời tự nhiên).
-3. Không dùng ký tự đặc biệt (*, #, -, •) hay định dạng markdown. Viết thành câu văn hoàn chỉnh có dấu chấm, dấu phẩy ngắt nghỉ rõ ràng.
-{intro_outro_rule}4. Trả về KẾT QUẢ DUY NHẤT là một mảng JSON hợp lệ gồm các object có 2 trường: "slide_number" (số nguyên) và "narration" (chuỗi lời thuyết minh).
+QUY TRÌNH 4 BƯỚC BẮT BUỘC CHO MỖI SLIDE:
+1. ĐỐI CHIẾU KIẾN THỨC ĐA NGÔN NGỮ: Đọc kỹ mọi tiêu đề, gạch đầu dòng, bảng biểu, hình ảnh trên "slide_content" (kể cả khi viết bằng tiếng Anh), sau đó tra cứu toàn bộ định nghĩa, giải thích chuyên sâu, nguyên lý, số liệu hoặc ví dụ minh họa tương ứng trong "matched_reference" và NGUỒN TÀI LIỆU THAM KHẢO ĐÍNH KÈM.
+2. CHUYỂN NGỮ & VIỆT HÓA TỰ NHIÊN (ANH -> VIỆT): Nếu Slide hoặc Tài liệu tham khảo viết bằng tiếng Anh (hoặc song ngữ), hãy dịch nghĩa và diễn giải TOÀN BỘ lời thuyết minh sang tiếng Việt chuẩn xác, tự nhiên như giảng viên đại học Việt Nam đang giảng bài. Với thuật ngữ chuyên ngành hoặc từ viết tắt tiếng Anh phổ biến (ví dụ: Machine Learning, CPU, API...), giữ thuật ngữ gốc kèm giải thích tiếng Việt dễ hiểu để giọng đọc TTS phát âm tự nhiên và sinh viên dễ nắm bắt.
+3. MỞ RỘNG & DIỄN GIẢI CHI TIẾT (CẤM ĐỌC LẠI NGUYÊN VĂN SLIDE): Không chỉ đọc lại hoặc dịch từng chữ các gạch đầu dòng ngắn gọn trên slide. Phải dùng thông tin từ Tài liệu tham khảo để giải thích cặn kẽ từng ý, có câu dẫn chuyển ý tự nhiên giữa các mục.
+4. GROUNDING NGHIÊM NGẶT & ĐỊNH DẠNG TTS:
+   - Tuyệt đối KHÔNG tự suy diễn hay bổ sung kiến thức ngoài Slide và Tài liệu tham khảo được cung cấp.
+   - Viết thành các đoạn văn nói sư phạm truyền cảm, có dấu chấm, dấu phẩy ngắt nghỉ rõ ràng; tuyệt đối KHÔNG dùng ký hiệu markdown (*, **, #, -, •).
+{intro_outro_rule}   - Trả về KẾT QUẢ DUY NHẤT là một mảng JSON hợp lệ gồm các object có 2 trường: "slide_number" (số nguyên) và "narration" (chuỗi lời thuyết minh tiếng Việt).
 
 DANH SÁCH CÁC SLIDE CẦN BIÊN SOẠN:
 {json.dumps(slides_payload, ensure_ascii=False)}

@@ -507,9 +507,15 @@ st.markdown(
 MAX_PDF_BYTES = 200 * 1024 * 1024  # 200 MB
 
 NARRATION_STYLE_OPTIONS = [
-    "Sư phạm chuẩn mực, giải thích rõ ràng, khai thác sâu định nghĩa và ví dụ từ tài liệu tham khảo (khoảng 4-6 câu/slide)",
-    "Ngắn gọn, súc tích, chắt lọc ý chính từ slide và tài liệu (khoảng 2-3 câu/slide)",
-    "Giảng giải chuyên sâu, phân tích kỹ thuật ngữ và dẫn chứng từ tài liệu tham khảo (khoảng 6-8 câu/slide)",
+    "Sư phạm chuẩn mực, giải thích rõ ràng, khai thác sâu định nghĩa và ví dụ từ tài liệu tham khảo",
+    "Ngắn gọn, súc tích, chắt lọc ý chính từ slide và tài liệu",
+    "Giảng giải chuyên sâu, phân tích kỹ thuật ngữ và dẫn chứng từ tài liệu tham khảo",
+]
+
+NARRATION_DETAIL_OPTIONS = [
+    ("Tiêu chuẩn (150–250 từ/slide — Đầy đủ ý từ tài liệu)", "standard"),
+    ("Chuyên sâu / Giảng kỹ (250–400 từ/slide — Phân tích cặn kẽ mọi chi tiết)", "deep"),
+    ("Ngắn gọn (80–120 từ/slide — Tóm tắt ý chính)", "concise"),
 ]
 
 TTS_ENGINE_OPTIONS = [
@@ -577,43 +583,67 @@ def _clear_quiz_widget_state():
 
 def _clear_note_widget_state():
     for k in list(st.session_state.keys()):
-        if re.match(r"^note_\d+$", k):
+        if re.match(r"^(?:note_|_ta_narration_)\d+$", k):
             st.session_state.pop(k, None)
 
 
-def _ensure_slide_notes_len(num_slides: int) -> list[str]:
-    notes = st.session_state.get("slide_notes")
-    if not isinstance(notes, list):
-        notes = []
+def _ensure_slides_data_len(num_slides: int) -> list[dict]:
+    """Single Source of Truth: st.session_state['slides_data'] = [{'narration': str}, ...]."""
+    slides_data = st.session_state.get("slides_data")
+    if not isinstance(slides_data, list):
+        slides_data = []
     target = max(0, int(num_slides))
-    if len(notes) < target:
-        notes.extend([""] * (target - len(notes)))
-    elif len(notes) > target:
-        notes = notes[:target]
-    st.session_state["slide_notes"] = notes
-    return notes
+    while len(slides_data) < target:
+        slides_data.append({"narration": ""})
+    if len(slides_data) > target:
+        slides_data = slides_data[:target]
+    for i, item in enumerate(slides_data):
+        if not isinstance(item, dict):
+            slides_data[i] = {"narration": str(item or "")}
+        else:
+            item.setdefault("narration", "")
+    st.session_state["slides_data"] = slides_data
+    return slides_data
 
 
-def _get_slide_note(idx: int) -> str:
-    notes = st.session_state.get("slide_notes", [])
-    if 0 <= idx < len(notes):
-        return str(notes[idx] or "")
+def _get_slide_narration(idx: int) -> str:
+    slides_data = st.session_state.get("slides_data", [])
+    if 0 <= idx < len(slides_data) and isinstance(slides_data[idx], dict):
+        return str(slides_data[idx].get("narration", "") or "")
     return ""
 
 
-def _set_slide_note(idx: int, text: str):
-    notes = _ensure_slide_notes_len(max(idx + 1, len(st.session_state.get("pages_img", []))))
-    notes[idx] = str(text or "")
+def _set_slide_narration(idx: int, text: str, sync_widget: bool = False):
+    slides_data = _ensure_slides_data_len(max(idx + 1, len(st.session_state.get("pages_img", []))))
+    val = str(text or "")
+    slides_data[idx]["narration"] = val
+    if sync_widget:
+        st.session_state[f"_ta_narration_{idx}"] = val
 
 
-def _sync_note_from_widget(idx: int):
-    _set_slide_note(idx, st.session_state.get(f"note_{idx}", ""))
+def _sync_narration_from_widget(idx: int):
+    wkey = f"_ta_narration_{idx}"
+    if wkey in st.session_state:
+        _set_slide_narration(idx, st.session_state[wkey], sync_widget=False)
+
+
+def _sync_all_narration_widgets_to_store():
+    """Đồng bộ ngay đầu script trước khi vẽ thanh điều hướng 4 bước để không bao giờ mất dữ liệu khi chuyển bước."""
+    num_slides = len(st.session_state.get("pages_img", []))
+    if num_slides <= 0:
+        return
+    slides_data = _ensure_slides_data_len(num_slides)
+    for i in range(num_slides):
+        wkey = f"_ta_narration_{i}"
+        if wkey in st.session_state:
+            slides_data[i]["narration"] = str(st.session_state[wkey] or "")
 
 
 def _init_session_defaults():
     defaults = {
         "lesson_title_input": "Bài giảng điện tử SCORM 2004",
         "narration_style_select": NARRATION_STYLE_OPTIONS[0],
+        "narration_detail_select": NARRATION_DETAIL_OPTIONS[0],
         "add_intro_outro_cb": True,
         "tts_engine_select": TTS_ENGINE_OPTIONS[0],
         "voice_profile_select": VOICE_PROFILE_OPTIONS[0],
@@ -630,7 +660,7 @@ def _init_session_defaults():
         "project_source": None,
         "pages_img": [],
         "pages_text": [],
-        "slide_notes": [],
+        "slides_data": [],
         "slide_audios": {},
         "quizzes": [],
         "ref_combined_cache": "",
@@ -695,10 +725,10 @@ def _apply_pending_scorm_import():
 
     st.session_state["pages_img"] = payload["pages_img"]
     st.session_state["pages_text"] = payload["pages_text"]
-    st.session_state["slide_notes"] = [str(n or "") for n in payload["notes"]]
+    st.session_state["slides_data"] = [{"narration": str(n or "")} for n in payload["notes"]]
     st.session_state["slide_audios"] = payload["slide_audios"]
-    for i, note_txt in enumerate(st.session_state["slide_notes"]):
-        st.session_state[f"note_{i}"] = note_txt
+    for i, item in enumerate(st.session_state["slides_data"]):
+        st.session_state[f"_ta_narration_{i}"] = item["narration"]
 
     st.session_state["quizzes"] = payload["quizzes"]
     qcfg = payload["quiz_config"]
@@ -730,6 +760,7 @@ def _apply_pending_scorm_import():
 
 _init_session_defaults()
 _apply_pending_scorm_import()
+_sync_all_narration_widgets_to_store()
 _pending_step = st.session_state.pop("_goto_step", None)
 if _pending_step in ("step1", "step2", "step3", "step4"):
     st.session_state["active_step"] = _pending_step
@@ -857,8 +888,8 @@ _audio_count_kpi = sum(
     for i in range(_total_slides_kpi)
     if st.session_state.get("slide_audios", {}).get(i, {}).get("bytes")
 )
-_slide_notes_kpi = _ensure_slide_notes_len(_total_slides_kpi)
-_notes_count_kpi = sum(1 for n in _slide_notes_kpi if str(n).strip())
+_slides_data_kpi = _ensure_slides_data_len(_total_slides_kpi)
+_notes_count_kpi = sum(1 for s in _slides_data_kpi if str(s.get("narration", "")).strip())
 step1_done = _total_slides_kpi > 0
 step2_done = step1_done and (
     bool(st.session_state.get("step2_confirmed", False))
@@ -992,23 +1023,20 @@ if active_step == "step1":
                 key="main_refs_uploader",
             )
 
-            # Đọc & cache tài liệu tham khảo
-            ref_combined_cache = ""
+            # Đọc & cache tài liệu tham khảo (giữ nguyên cache khi quay lại Bước 1)
             if uploaded_refs:
                 ref_sig = tuple((f.name, f.size) for f in uploaded_refs)
                 if st.session_state.get("ref_sig") != ref_sig:
                     try:
-                        ref_combined_cache, ref_stats = extract_reference_details(uploaded_refs)
+                        ref_combined_new, ref_stats = extract_reference_details(uploaded_refs)
                         st.session_state["ref_sig"] = ref_sig
-                        st.session_state["ref_combined_cache"] = ref_combined_cache
+                        st.session_state["ref_combined_cache"] = ref_combined_new
                         st.session_state["ref_stats"] = ref_stats
                     except Exception as e:
                         st.error(f"❌ Lỗi khi đọc tài liệu tham khảo: {e}")
-                        ref_stats = []
-                else:
-                    ref_combined_cache = st.session_state.get("ref_combined_cache", "")
-                    ref_stats = st.session_state.get("ref_stats", [])
 
+            ref_stats = st.session_state.get("ref_stats", [])
+            if ref_stats:
                 readable_files = [s for s in ref_stats if s["chars"] > 0]
                 empty_files = [s for s in ref_stats if s["chars"] == 0]
                 if readable_files:
@@ -1021,26 +1049,13 @@ if active_step == "step1":
                     st.warning(
                         f"⚠️ Không trích xuất được chữ từ tệp: **{bad_names}** (có thể là PDF dạng ảnh quét chưa OCR)."
                     )
-            else:
-                st.session_state["ref_combined_cache"] = ""
-                for k in ("ref_sig", "ref_stats"):
-                    st.session_state.pop(k, None)
-
-            if uploaded_pdf is None:
-                if st.session_state.get("project_source") == "pdf" and "pdf_name" in st.session_state:
-                    st.session_state.pop("pdf_name", None)
-                    st.session_state.pop("pdf_size", None)
-                    st.session_state["pages_img"] = []
-                    st.session_state["pages_text"] = []
-                    st.session_state["slide_notes"] = []
-                    st.session_state["slide_audios"] = {}
-                    st.session_state["project_source"] = None
-                    st.session_state["quizzes"] = []
-                    st.session_state["step2_confirmed"] = False
-                    _clear_note_widget_state()
-                    _clear_quiz_widget_state()
+                if st.button("✖️ Xóa tài liệu tham khảo", key="btn_clear_refs"):
+                    st.session_state["ref_combined_cache"] = ""
+                    for k in ("ref_sig", "ref_stats"):
+                        st.session_state.pop(k, None)
                     st.rerun()
-            else:
+
+            if uploaded_pdf is not None:
                 is_new_pdf = (
                     st.session_state.get("project_source") != "pdf"
                     or st.session_state.get("pdf_name") != uploaded_pdf.name
@@ -1064,19 +1079,19 @@ if active_step == "step1":
                                 pages_img_new.append(_compress_slide_pixmap(page.get_pixmap(dpi=img_dpi)))
                                 pages_text_new.append(page.get_text("text").strip())
 
-                        _clear_note_widget_state()
                         st.session_state["project_source"] = "pdf"
                         st.session_state["pdf_name"] = uploaded_pdf.name
                         st.session_state["pdf_size"] = uploaded_pdf.size
                         st.session_state["pdf_dpi"] = img_dpi
                         st.session_state["pages_img"] = pages_img_new
                         st.session_state["pages_text"] = pages_text_new
-                        st.session_state["slide_notes"] = [""] * len(pages_img_new)
-                        st.session_state["slide_audios"] = {}
-                        for i in range(len(pages_img_new)):
-                            st.session_state[f"note_{i}"] = ""
-                        st.session_state["script_loaded"] = None
                         if is_new_pdf:
+                            _clear_note_widget_state()
+                            st.session_state["slides_data"] = [{"narration": ""} for _ in pages_img_new]
+                            for i in range(len(pages_img_new)):
+                                st.session_state[f"_ta_narration_{i}"] = ""
+                            st.session_state["slide_audios"] = {}
+                            st.session_state["script_loaded"] = None
                             st.session_state["quizzes"] = []
                             st.session_state["quiz_insert_mode"] = "end"
                             st.session_state["quiz_every_n_slides"] = 2
@@ -1086,6 +1101,25 @@ if active_step == "step1":
                         st.rerun()
                     except Exception as e:
                         st.error(f"❌ Không thể đọc tệp PDF: {e}")
+
+            if st.session_state.get("project_source") == "pdf" and st.session_state.get("pages_img"):
+                st.info(
+                    f"📄 Đang làm việc với PDF: **{st.session_state.get('pdf_name', 'bài giảng.pdf')}** "
+                    f"({len(st.session_state['pages_img'])} trang)."
+                )
+                if st.button("✖️ Đóng bài giảng PDF hiện tại", key="btn_close_pdf_project", width="stretch"):
+                    _clear_note_widget_state()
+                    _clear_quiz_widget_state()
+                    st.session_state.pop("pdf_name", None)
+                    st.session_state.pop("pdf_size", None)
+                    st.session_state["pages_img"] = []
+                    st.session_state["pages_text"] = []
+                    st.session_state["slides_data"] = []
+                    st.session_state["slide_audios"] = {}
+                    st.session_state["project_source"] = None
+                    st.session_state["quizzes"] = []
+                    st.session_state["step2_confirmed"] = False
+                    st.rerun()
 
     with col_import:
         with st.container(border=True):
@@ -1147,7 +1181,7 @@ if active_step == "step1":
                     _clear_quiz_widget_state()
                     st.session_state["pages_img"] = []
                     st.session_state["pages_text"] = []
-                    st.session_state["slide_notes"] = []
+                    st.session_state["slides_data"] = []
                     st.session_state["slide_audios"] = {}
                     st.session_state["quizzes"] = []
                     st.session_state["project_source"] = None
@@ -1181,55 +1215,66 @@ elif active_step == "step2":
     else:
         with st.container(border=True):
             st.markdown("**✨ Thanh công cụ Thuyết minh AI & Kịch bản**")
-            tb1, tb2, tb3, tb4 = st.columns([2.0, 1.3, 1.1, 1.4], vertical_alignment="center")
-
-            with tb1:
-                if st.button(
+            ai_row1, ai_row2 = st.columns([1.8, 1.5], vertical_alignment="bottom")
+            with ai_row1:
+                narration_detail_level = st.selectbox(
+                    "Mức độ chi tiết lời thuyết minh AI",
+                    options=NARRATION_DETAIL_OPTIONS,
+                    format_func=lambda x: x[0],
+                    key="narration_detail_select",
+                )[1]
+            with ai_row2:
+                run_ai_narr_clicked = st.button(
                     "🤖 AI tự động viết lời thuyết minh",
                     type="primary",
                     width="stretch",
                     key="btn_ai_narrations",
-                ):
-                    active_keys = build_hybrid_api_keys(user_api_key)
-                    if not active_keys:
-                        st.error(
-                            "⚠️ Vui lòng nhập **Khóa API Gemini** ở thanh cấu hình bên trái (hoặc cấu hình khóa hệ thống)."
+                )
+
+            if run_ai_narr_clicked:
+                active_keys = build_hybrid_api_keys(user_api_key)
+                if not active_keys:
+                    st.error(
+                        "⚠️ Vui lòng nhập **Khóa API Gemini** ở thanh cấu hình bên trái (hoặc cấu hình khóa hệ thống)."
+                    )
+                else:
+                    ai_progress = st.progress(0)
+                    ai_status = st.empty()
+                    try:
+                        generated_notes, _ = generate_ai_narrations(
+                            api_keys=active_keys,
+                            slide_texts=pages_text,
+                            ref_text=ref_combined_cache,
+                            style_instruction=narration_style,
+                            add_intro_outro=add_intro_outro,
+                            progress_callback=lambda p, msg: (
+                                ai_progress.progress(p),
+                                ai_status.text(msg),
+                            ),
+                            slide_images=pages_img,
+                            detail_level=narration_detail_level,
                         )
-                    else:
-                        ai_progress = st.progress(0)
-                        ai_status = st.empty()
-                        try:
-                            generated_notes, _ = generate_ai_narrations(
-                                api_keys=active_keys,
-                                slide_texts=pages_text,
-                                ref_text=ref_combined_cache,
-                                style_instruction=narration_style,
-                                add_intro_outro=add_intro_outro,
-                                progress_callback=lambda p, msg: (
-                                    ai_progress.progress(p),
-                                    ai_status.text(msg),
-                                ),
-                                slide_images=pages_img,
-                            )
-                            filled_count = 0
-                            notes_store = _ensure_slide_notes_len(len(pages_img))
-                            for i, txt in enumerate(generated_notes):
-                                clean_note = str(txt).strip()
-                                notes_store[i] = clean_note
-                                st.session_state[f"note_{i}"] = clean_note
-                                if clean_note:
-                                    filled_count += 1
-                            ref_note = (
-                                f" (đã kết hợp {len(ref_combined_cache):,} ký tự tài liệu tham khảo)"
-                                if ref_combined_cache
-                                else ""
-                            )
-                            st.session_state["ai_narr_done_msg"] = (
-                                f"✅ Đã soạn và điền lời thuyết minh cho {filled_count}/{len(pages_img)} trang{ref_note}!"
-                            )
-                            st.rerun()
-                        except Exception as e:
-                            st.error(f"❌ Lỗi khi gọi Gemini AI: {e}")
+                        filled_count = 0
+                        slides_store = _ensure_slides_data_len(len(pages_img))
+                        for i, txt in enumerate(generated_notes):
+                            clean_note = str(txt).strip()
+                            slides_store[i]["narration"] = clean_note
+                            st.session_state[f"_ta_narration_{i}"] = clean_note
+                            if clean_note:
+                                filled_count += 1
+                        ref_note = (
+                            f" (đã kết hợp {len(ref_combined_cache):,} ký tự tài liệu tham khảo)"
+                            if ref_combined_cache
+                            else ""
+                        )
+                        st.session_state["ai_narr_done_msg"] = (
+                            f"✅ Đã soạn và điền lời thuyết minh cho {filled_count}/{len(pages_img)} trang{ref_note}!"
+                        )
+                        st.rerun()
+                    except Exception as e:
+                        st.error(f"❌ Lỗi khi gọi Gemini AI: {e}")
+
+            tb2, tb3, tb4 = st.columns([1.4, 1.2, 1.5], vertical_alignment="center")
 
             with tb2:
                 if st.button(
@@ -1237,11 +1282,11 @@ elif active_step == "step2":
                     width="stretch",
                     key="btn_batch_tts",
                 ):
-                    notes_store = _ensure_slide_notes_len(len(pages_img))
+                    slides_store = _ensure_slides_data_len(len(pages_img))
                     items_to_gen = [
-                        (i, notes_store[i].strip())
+                        (i, slides_store[i]["narration"].strip())
                         for i in range(len(pages_img))
-                        if notes_store[i].strip()
+                        if slides_store[i]["narration"].strip()
                     ]
                     if not items_to_gen:
                         st.warning("Chưa có trang nào có lời thoại.")
@@ -1281,7 +1326,7 @@ elif active_step == "step2":
                             st.error(f"❌ Lỗi trong quá trình tạo âm thanh hàng loạt: {e}")
 
             with tb3:
-                current_notes = list(_ensure_slide_notes_len(len(pages_img)))
+                current_notes = [s["narration"] for s in _ensure_slides_data_len(len(pages_img))]
                 if any(n.strip() for n in current_notes):
                     docx_bytes = export_notes_to_docx(lesson_title, current_notes)
                     st.download_button(
@@ -1314,11 +1359,11 @@ elif active_step == "step2":
                                 )
                                 st.session_state["script_loaded"] = script_id
                                 if matched_count > 0:
-                                    notes_store = _ensure_slide_notes_len(len(pages_img))
+                                    slides_store = _ensure_slides_data_len(len(pages_img))
                                     for i, txt in enumerate(parsed_notes):
                                         if txt.strip():
-                                            notes_store[i] = txt.strip()
-                                            st.session_state[f"note_{i}"] = txt.strip()
+                                            slides_store[i]["narration"] = txt.strip()
+                                            st.session_state[f"_ta_narration_{i}"] = txt.strip()
                                     st.session_state["script_import_done_msg"] = (
                                         f"✅ Đã nạp thành công lời giảng cho **{matched_count}/{len(pages_img)} slide** từ `{uploaded_script.name}`!"
                                     )
@@ -1383,13 +1428,12 @@ elif active_step == "step2":
                             unsafe_allow_html=True,
                         )
                 with c2:
-                    if f"note_{idx}" not in st.session_state:
-                        st.session_state[f"note_{idx}"] = _get_slide_note(idx)
+                    st.session_state[f"_ta_narration_{idx}"] = _get_slide_narration(idx)
                     st.text_area(
                         f"Lời thuyết minh trang {idx + 1}",
                         height=125,
-                        key=f"note_{idx}",
-                        on_change=_sync_note_from_widget,
+                        key=f"_ta_narration_{idx}",
+                        on_change=_sync_narration_from_widget,
                         args=(idx,),
                     )
 
@@ -1400,7 +1444,7 @@ elif active_step == "step2":
                             key=f"btn_gen_aud_{idx}",
                             width="stretch",
                         ):
-                            txt = _get_slide_note(idx).strip()
+                            txt = _get_slide_narration(idx).strip()
                             if txt:
                                 try:
                                     with st.spinner("Đang tạo file âm thanh..."):
@@ -1888,7 +1932,8 @@ else:
                     every_n_slides=export_every_n,
                 )
 
-                slide_notes_export = _ensure_slide_notes_len(num_slides)
+                slides_store_export = _ensure_slides_data_len(num_slides)
+                slide_notes_export = [s["narration"] for s in slides_store_export]
                 notes_filled = sum(1 for n in slide_notes_export if n.strip())
                 ready_audio = sum(
                     1
