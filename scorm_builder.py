@@ -469,7 +469,9 @@ def build_player_html(
     button:hover:not(:disabled) {{ filter: brightness(1.08); }}
     button:disabled {{ background: #475569; cursor: not-allowed; opacity: 0.7; }}
     button.secondary {{ background: #334155; }}
-    audio {{ height: 34px; max-width: 250px; min-width: 180px; width: 100%; flex-shrink: 1; }}
+    #btn-speed {{ padding: 5px 9px; font-size: 12px; font-weight: 700; white-space: nowrap; flex-shrink: 0; border-radius: 6px; min-width: 46px; background: #334155; color: #f8fafc; }}
+    #btn-speed.dimmed {{ opacity: 0.5; cursor: default; }}
+    audio {{ height: 34px; max-width: 220px; min-width: 160px; width: 100%; flex-shrink: 1; }}
   </style>
 </head>
 <body>
@@ -510,6 +512,7 @@ def build_player_html(
     </div>
     <div class="footer-right">
       <audio id="audioPlayer" controls preload="auto"></audio>
+      <button type="button" class="secondary" id="btn-speed" title="Điều chỉnh tốc độ giảng (0.75x – 1.5x)">1x</button>
     </div>
   </footer>
   </div>
@@ -544,8 +547,16 @@ def build_player_html(
     let currentIndex = 0;
     let maxVisited = 0;
     let highestCompletedStep = -1;
-    let showCaption = true;
+    let isSubtitleVisible = false;
     let userToggledCaption = false;
+    const SPEED_LEVELS = [
+      {{ label: "1x", rate: 0.90 }},
+      {{ label: "1.25x", rate: 1.15 }},
+      {{ label: "1.5x", rate: 1.40 }},
+      {{ label: "0.75x", rate: 0.70 }},
+      {{ label: "0.85x", rate: 0.80 }},
+    ];
+    let currentSpeedIdx = 0;
     let scormTerminated = false;
     let lessonFinished = false;
     let lessonStarted = false;
@@ -890,9 +901,30 @@ def build_player_html(
     const captionBox = document.getElementById("captionBox");
     const captionBtn = document.getElementById("captionBtn");
     const fullscreenBtn = document.getElementById("fullscreenBtn");
+    const btnSpeed = document.getElementById("btn-speed");
     const playerContainer = document.getElementById("player-container");
     const quizContainer = document.getElementById("quizContainer");
     const slideSummaryBanner = document.getElementById("slideSummaryBanner");
+
+    function applyPlaybackSpeed() {{
+      const cfg = SPEED_LEVELS[currentSpeedIdx] || SPEED_LEVELS[0];
+      if (audioPlayer) {{
+        audioPlayer.playbackRate = cfg.rate;
+      }}
+      if (btnSpeed) {{
+        btnSpeed.textContent = cfg.label;
+      }}
+    }}
+
+    if (btnSpeed) {{
+      btnSpeed.addEventListener("click", () => {{
+        currentSpeedIdx = (currentSpeedIdx + 1) % SPEED_LEVELS.length;
+        applyPlaybackSpeed();
+      }});
+    }}
+
+    audioPlayer.addEventListener("loadedmetadata", applyPlaybackSpeed);
+    audioPlayer.addEventListener("play", applyPlaybackSpeed);
 
     // Chống tua nhanh vượt quá đoạn chưa nghe khi bật chế độ học tuần tự
     audioPlayer.addEventListener("timeupdate", () => {{
@@ -1069,6 +1101,10 @@ def build_player_html(
         slideSummaryBanner.style.display = "none";
         audioPlayer.pause();
         audioPlayer.style.display = "none";
+        if (btnSpeed) {{
+          btnSpeed.classList.add("dimmed");
+          btnSpeed.disabled = true;
+        }}
         quizContainer.style.display = "block";
         renderQuizQuestion(item);
         const answered = quizAnswers[item.quizIndex] !== null;
@@ -1092,8 +1128,13 @@ def build_player_html(
         const alreadyDone = isStepCompleted(currentIndex);
         if (item.audio && isSafeAssetPath(item.audio)) {{
           audioPlayer.style.display = "block";
+          if (btnSpeed) {{
+            btnSpeed.classList.remove("dimmed");
+            btnSpeed.disabled = false;
+          }}
           audioPlayer.src = item.audio;
           audioPlayer.load();
+          applyPlaybackSpeed();
           if (lessonStarted) {{
             audioPlayer.play().catch(() => {{}});
           }}
@@ -1107,6 +1148,10 @@ def build_player_html(
           audioPlayer.pause();
           audioPlayer.removeAttribute("src");
           audioPlayer.style.display = "none";
+          if (btnSpeed) {{
+            btnSpeed.classList.add("dimmed");
+            btnSpeed.disabled = true;
+          }}
           if (strictProgression && !alreadyDone) {{
             if (lessonStarted) {{
               startReadCountdown(currentIndex);
@@ -1166,11 +1211,11 @@ def build_player_html(
 
     function updateCaptionUI(item) {{
       if (!captionBox || !captionBtn) return;
-      captionBtn.classList.toggle("active", showCaption);
-      captionBtn.setAttribute("aria-pressed", showCaption ? "true" : "false");
-      captionBtn.textContent = showCaption ? "💬 Phụ đề: Bật" : "💬 Phụ đề: Tắt";
+      captionBtn.classList.toggle("active", isSubtitleVisible);
+      captionBtn.setAttribute("aria-pressed", isSubtitleVisible ? "true" : "false");
+      captionBtn.textContent = isSubtitleVisible ? "💬 Phụ đề: Bật" : "💬 Phụ đề: Tắt";
 
-      if (!showCaption || !item || item.type !== "slide") {{
+      if (!isSubtitleVisible || !item || item.type !== "slide") {{
         captionBox.style.display = "none";
         return;
       }}
@@ -1192,7 +1237,7 @@ def build_player_html(
 
     function toggleCaption() {{
       userToggledCaption = true;
-      showCaption = !showCaption;
+      isSubtitleVisible = !isSubtitleVisible;
       updateCaptionUI(steps[currentIndex]);
     }}
 
