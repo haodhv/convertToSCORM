@@ -518,7 +518,7 @@ def build_player_html(
       <button type="button" id="prevBtn" onclick="changeSlide(-1)">← Trang trước</button>
       <button type="button" id="nextBtn" onclick="changeSlide(1)">Trang sau →</button>
       <button type="button" class="secondary" id="captionBtn" aria-pressed="false">💬 Phụ đề</button>
-      <button type="button" class="secondary" id="fullscreenBtn" title="Phím tắt: F">⛶ Toàn màn hình</button>
+      <button type="button" class="secondary" id="fullscreenBtn" title="Phóng to toàn màn hình (Phím F)">⛶ Phóng to</button>
     </div>
     <div class="footer-right">
       <audio id="audioPlayer" controls preload="auto"></audio>
@@ -1343,7 +1343,10 @@ def build_player_html(
     function updateFullscreenBtn() {{
       if (!fullscreenBtn) return;
       const active = isAnyFullscreen();
-      fullscreenBtn.textContent = active ? "⤢ Thoát toàn màn hình" : "⛶ Toàn màn hình";
+      fullscreenBtn.textContent = active ? "⤢ Thu nhỏ" : "⛶ Phóng to";
+      fullscreenBtn.title = active
+        ? "Thu nhỏ về kích thước chuẩn (Phím Esc)"
+        : "Phóng to toàn màn hình (Phím F)";
       fullscreenBtn.classList.toggle("active", active);
       fullscreenBtn.setAttribute("aria-pressed", active ? "true" : "false");
       document.body.classList.toggle("fs-active", active);
