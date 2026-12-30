@@ -470,9 +470,11 @@ def build_player_html(
     button:disabled {{ background: #475569; cursor: not-allowed; opacity: 0.7; }}
     button.secondary {{ background: #334155; }}
     button.finish-btn:not(:disabled) {{ background: linear-gradient(135deg, #059669, #10b981); color: #ffffff; font-weight: 700; }}
-    #btn-speed {{ padding: 5px 9px; font-size: 12px; font-weight: 700; white-space: nowrap; flex-shrink: 0; border-radius: 6px; min-width: 46px; background: #334155; color: #f8fafc; }}
-    #btn-speed.dimmed {{ opacity: 0.5; cursor: default; }}
-    audio {{ height: 34px; max-width: 220px; min-width: 160px; width: 100%; flex-shrink: 1; }}
+    #speed-select {{ background: #334155; color: #f8fafc; border: 1px solid #475569; border-radius: 6px; padding: 5px 8px; font-size: 13px; font-weight: 600; white-space: nowrap; flex-shrink: 0; cursor: pointer; height: 32px; }}
+    #speed-select:hover:not(:disabled) {{ filter: brightness(1.08); border-color: #64748b; }}
+    #speed-select.dimmed {{ opacity: 0.5; cursor: default; }}
+    #speed-select option {{ background: #1e293b; color: #f8fafc; }}
+    audio {{ height: 34px; max-width: 205px; min-width: 145px; width: 100%; flex-shrink: 1; }}
   </style>
 </head>
 <body>
@@ -520,7 +522,13 @@ def build_player_html(
     </div>
     <div class="footer-right">
       <audio id="audioPlayer" controls preload="auto"></audio>
-      <button type="button" class="secondary" id="btn-speed" title="Điều chỉnh tốc độ giảng (0.75x – 1.5x)">1x</button>
+      <select id="speed-select" aria-label="Tốc độ giảng" title="Điều chỉnh tốc độ giảng (0.75x – 1.5x)">
+        <option value="0.70">Tốc độ: 0.75x</option>
+        <option value="0.80">Tốc độ: 0.85x</option>
+        <option value="0.90" selected>Tốc độ: 1x</option>
+        <option value="1.15">Tốc độ: 1.25x</option>
+        <option value="1.40">Tốc độ: 1.5x</option>
+      </select>
     </div>
   </footer>
   </div>
@@ -557,14 +565,7 @@ def build_player_html(
     let highestCompletedStep = -1;
     let isSubtitleVisible = false;
     let userToggledCaption = false;
-    const SPEED_LEVELS = [
-      {{ label: "1x", rate: 0.90 }},
-      {{ label: "1.25x", rate: 1.15 }},
-      {{ label: "1.5x", rate: 1.40 }},
-      {{ label: "0.75x", rate: 0.70 }},
-      {{ label: "0.85x", rate: 0.80 }},
-    ];
-    let currentSpeedIdx = 0;
+    let currentPlaybackRate = 0.90;
     let scormTerminated = false;
     let lessonFinished = false;
     let lessonStarted = false;
@@ -961,25 +962,24 @@ def build_player_html(
     const captionBox = document.getElementById("captionBox");
     const captionBtn = document.getElementById("captionBtn");
     const fullscreenBtn = document.getElementById("fullscreenBtn");
-    const btnSpeed = document.getElementById("btn-speed");
+    const speedSelect = document.getElementById("speed-select");
     const playerContainer = document.getElementById("player-container");
     const quizContainer = document.getElementById("quizContainer");
     const slideSummaryBanner = document.getElementById("slideSummaryBanner");
 
     function applyPlaybackSpeed() {{
-      const cfg = SPEED_LEVELS[currentSpeedIdx] || SPEED_LEVELS[0];
       if (audioPlayer) {{
-        audioPlayer.playbackRate = cfg.rate;
-      }}
-      if (btnSpeed) {{
-        btnSpeed.textContent = cfg.label;
+        audioPlayer.playbackRate = currentPlaybackRate;
       }}
     }}
 
-    if (btnSpeed) {{
-      btnSpeed.addEventListener("click", () => {{
-        currentSpeedIdx = (currentSpeedIdx + 1) % SPEED_LEVELS.length;
-        applyPlaybackSpeed();
+    if (speedSelect) {{
+      speedSelect.addEventListener("change", () => {{
+        const val = parseFloat(speedSelect.value);
+        if (!isNaN(val) && val >= 0.70 && val <= 1.40) {{
+          currentPlaybackRate = val;
+          applyPlaybackSpeed();
+        }}
       }});
     }}
 
@@ -1125,7 +1125,7 @@ def build_player_html(
       clearReadCountdown();
       let remaining = MIN_READ_SECONDS;
       nextBtn.disabled = true;
-      nextBtn.textContent = `⏳ Tiếp tục (${{remaining}}s)...`;
+      nextBtn.textContent = `⏳ Đang học (${{remaining}}s)`;
       readCountdownTimer = setInterval(() => {{
         if (currentIndex !== stepIdx) {{
           clearReadCountdown();
@@ -1136,7 +1136,7 @@ def build_player_html(
           clearReadCountdown();
           markStepCompleted(stepIdx);
         }} else {{
-          nextBtn.textContent = `⏳ Tiếp tục (${{remaining}}s)...`;
+          nextBtn.textContent = `⏳ Đang học (${{remaining}}s)`;
         }}
       }}, 1000);
     }}
@@ -1165,16 +1165,16 @@ def build_player_html(
         slideSummaryBanner.style.display = "none";
         audioPlayer.pause();
         audioPlayer.style.display = "none";
-        if (btnSpeed) {{
-          btnSpeed.classList.add("dimmed");
-          btnSpeed.disabled = true;
+        if (speedSelect) {{
+          speedSelect.classList.add("dimmed");
+          speedSelect.disabled = true;
         }}
         quizContainer.style.display = "block";
         renderQuizQuestion(item);
         const answered = quizAnswers[item.quizIndex] !== null;
         if (!answered) {{
           nextBtn.disabled = true;
-          nextBtn.textContent = "⏳ Trả lời để tiếp tục";
+          nextBtn.textContent = "⏳ Đang học";
         }} else if (isLastStep) {{
           nextBtn.disabled = false;
           nextBtn.textContent = "✓ Hoàn thành & Đóng";
@@ -1196,9 +1196,9 @@ def build_player_html(
         const alreadyDone = isStepCompleted(currentIndex);
         if (item.audio && isSafeAssetPath(item.audio)) {{
           audioPlayer.style.display = "block";
-          if (btnSpeed) {{
-            btnSpeed.classList.remove("dimmed");
-            btnSpeed.disabled = false;
+          if (speedSelect) {{
+            speedSelect.classList.remove("dimmed");
+            speedSelect.disabled = false;
           }}
           audioPlayer.src = item.audio;
           audioPlayer.load();
@@ -1208,7 +1208,7 @@ def build_player_html(
           }}
           if (strictProgression && !alreadyDone) {{
             nextBtn.disabled = true;
-            nextBtn.textContent = "⏳ Nghe hết lời giảng để tiếp tục";
+            nextBtn.textContent = "⏳ Đang học";
           }} else {{
             nextBtn.disabled = false;
             nextBtn.textContent = isLastStep ? "✓ Hoàn thành & Đóng" : "Tiếp tục →";
@@ -1217,16 +1217,16 @@ def build_player_html(
           audioPlayer.pause();
           audioPlayer.removeAttribute("src");
           audioPlayer.style.display = "none";
-          if (btnSpeed) {{
-            btnSpeed.classList.add("dimmed");
-            btnSpeed.disabled = true;
+          if (speedSelect) {{
+            speedSelect.classList.add("dimmed");
+            speedSelect.disabled = true;
           }}
           if (strictProgression && !alreadyDone) {{
             if (lessonStarted) {{
               startReadCountdown(currentIndex);
             }} else {{
               nextBtn.disabled = true;
-              nextBtn.textContent = `⏳ Tiếp tục (${{MIN_READ_SECONDS}}s)...`;
+              nextBtn.textContent = `⏳ Đang học (${{MIN_READ_SECONDS}}s)`;
             }}
           }} else {{
             if (!strictProgression) {{
