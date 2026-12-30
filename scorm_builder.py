@@ -1078,7 +1078,7 @@ def build_player_html(
         }} else {{
           nextBtn.disabled = currentIndex >= totalSteps - 1 || lessonFinished;
         }}
-        pageIndicator.textContent = `Câu hỏi ${{item.quizIndex + 1}} / ${{totalQuizzes}} (Bước ${{currentIndex + 1}} / ${{totalSteps}})`;
+        pageIndicator.textContent = `Câu hỏi ${{item.quizIndex + 1}} • Mục ${{currentIndex + 1}} / ${{totalSteps}}`;
       }} else {{
         quizContainer.style.display = "none";
         slideImg.style.display = "block";
@@ -1086,7 +1086,7 @@ def build_player_html(
         if (!lessonFinished) slideSummaryBanner.style.display = "none";
 
         slideImg.src = isSafeAssetPath(item.image) ? item.image : "";
-        pageIndicator.textContent = `Trang ${{item.slideIndex + 1}} (Bước ${{currentIndex + 1}} / ${{totalSteps}})`;
+        pageIndicator.textContent = `Trang ${{currentIndex + 1}} / ${{totalSteps}}`;
         updateCaptionUI(item);
 
         const alreadyDone = isStepCompleted(currentIndex);

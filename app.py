@@ -548,6 +548,7 @@ TTS_ENGINE_OPTIONS = [
 
 VOICE_PROFILE_OPTIONS = [
     ("[Miền Bắc] Nữ - Piper AI (Tự nhiên, Offline/ONNX)", "north_piper_female"),
+    ("[Miền Bắc] Nam - Piper AI (Trầm ấm, Chuẩn Bắc)", "north_piper_male"),
     ("[Miền Bắc] Nữ - Google TTS (Nhanh, Ổn định)", "north_gtts_female"),
 ]
 
@@ -837,7 +838,11 @@ with st.sidebar:
         format_func=lambda x: x[0],
         key="voice_profile_select",
     )[1]
-    tts_engine = "piper_auto" if voice_profile == "north_piper_female" else "gtts_direct"
+    tts_engine = (
+        "piper_auto"
+        if voice_profile in ("north_piper_female", "north_piper_male")
+        else "gtts_direct"
+    )
     st.session_state["tts_engine_select"] = (
         TTS_ENGINE_OPTIONS[0] if tts_engine == "piper_auto" else TTS_ENGINE_OPTIONS[1]
     )
@@ -845,6 +850,10 @@ with st.sidebar:
     if voice_profile == "north_piper_female":
         st.caption(
             "Piper AI chạy nhẹ trên CPU (ONNX) với giọng Nữ Miền Bắc tự nhiên, tự động phiên âm thuật ngữ tiếng Anh và ngắt nghỉ chuẩn sư phạm; nếu máy chủ chưa tải được model sẽ tự động chuyển sang Google TTS."
+        )
+    elif voice_profile == "north_piper_male":
+        st.caption(
+            "Giọng Nam Miền Bắc trầm ấm (ưu tiên mô hình ONNX Nam chuẩn Bắc, tự động chuyển đổi âm sắc bằng ffmpeg nếu mạng chưa tải được checkpoint riêng), tích hợp phiên âm tiếng Anh và ngắt câu chuẩn sư phạm."
         )
     else:
         st.caption(
@@ -2091,7 +2100,7 @@ else:
                                     ) as f:
                                         f.write(aud_bytes)
                                     asset_files.append(audio_rel)
-                                    if voice_profile == "north_piper_female" and "dự phòng" in used_eng:
+                                    if voice_profile in ("north_piper_female", "north_piper_male") and "dự phòng" in used_eng:
                                         export_fallback_warnings.append(
                                             f"Trang {idx + 1}: Không tải được model Piper AI nên đã chuyển sang {used_eng}."
                                         )

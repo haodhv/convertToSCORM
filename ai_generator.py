@@ -795,6 +795,20 @@ VOICE_PROFILES: dict[str, dict] = {
         "gtts_lang": "vi",
         "label": "[Miền Bắc] Nữ - Piper AI (Tự nhiên, Offline/ONNX)",
     },
+    "north_piper_male": {
+        "is_male": True,
+        "provider": "piper_male",
+        "piper_male_candidates": [
+            ("quangdung/Piper_checkpoint", "vi_VN-nam-medium.onnx", "vi_VN-nam-medium.onnx.json", None),
+            ("nguyenvulebinh/piper-vi-male", "vi_VN-male-medium.onnx", "vi_VN-male-medium.onnx.json", None),
+        ],
+        "piper_repo": "rhasspy/piper-voices",
+        "piper_model": "vi/vi_VN/vais1000/medium/vi_VN-vais1000-medium.onnx",
+        "piper_config": "vi/vi_VN/vais1000/medium/vi_VN-vais1000-medium.onnx.json",
+        "male_semitone_shift": -3.7,
+        "gtts_lang": "vi",
+        "label": "[Miền Bắc] Nam - Piper AI (Trầm ấm, Chuẩn Bắc)",
+    },
     "north_gtts_female": {
         "is_male": False,
         "provider": "gtts",
@@ -1089,28 +1103,91 @@ def _load_piper_voice(repo_id: str, model_file: str, config_file: str):
     return PiperVoice.load(model_path, config_path=config_path, use_cuda=False)
 
 
-def _synthesize_piper_wav_single(voice, text: str, length_scale: float) -> bytes:
+def _synthesize_piper_wav_single(
+    voice, text: str, length_scale: float, speaker_id: int | None = None
+) -> bytes:
     """Sinh âm thanh WAV cho 1 câu duy nhất từ Piper TTS ONNX."""
     wav_buf = io.BytesIO()
     with wave.open(wav_buf, "wb") as wav_file:
         try:
             from piper.config import SynthesisConfig
 
-            syn_cfg = SynthesisConfig(length_scale=length_scale)
+            cfg_kwargs = {"length_scale": length_scale}
+            if speaker_id is not None:
+                cfg_kwargs["speaker_id"] = speaker_id
+            syn_cfg = SynthesisConfig(**cfg_kwargs)
             if hasattr(voice, "synthesize_wav"):
                 voice.synthesize_wav(text, wav_file, syn_config=syn_cfg)
             else:
-                voice.synthesize(text, wav_file, length_scale=length_scale)
+                voice.synthesize(text, wav_file, length_scale=length_scale, speaker_id=speaker_id)
         except ImportError:
             if hasattr(voice, "synthesize_wav"):
                 voice.synthesize_wav(text, wav_file)
             else:
-                voice.synthesize(text, wav_file, length_scale=length_scale)
+                voice.synthesize(text, wav_file, length_scale=length_scale, speaker_id=speaker_id)
 
     wav_bytes = wav_buf.getvalue()
     if len(wav_bytes) <= 44:
         raise RuntimeError("Dữ liệu WAV từ Piper TTS bị rỗng.")
     return wav_bytes
+
+
+@st.cache_resource
+def _load_piper_male_voice_cached(
+    candidates: tuple[tuple[str, str, str, int | None], ...],
+):
+    """Ưu tiên 1: Thử tải và cache checkpoint ONNX giọng Nam Miền Bắc từ Hugging Face."""
+    for repo_id, model_file, config_file, spk_id in candidates:
+        try:
+            voice = _load_piper_voice(repo_id, model_file, config_file)
+            return voice, spk_id
+        except Exception:
+            continue
+    return None, None
+
+
+def _convert_audio_to_male_timbre(
+    audio_bytes: bytes, input_ext: str = "wav", semitones: float = -3.7
+) -> tuple[bytes, str]:
+    """Ưu tiên 2: Chuyển đổi cao độ (-3.5 đến -4 bán cung) và âm sắc trầm ấm giọng Nam bằng ffmpeg."""
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin or not audio_bytes:
+        return audio_bytes, input_ext
+    pitch_factor = round(2.0 ** (semitones / 12.0), 4)
+    tempo_factor = round(1.0 / pitch_factor, 4)
+    in_tmp = None
+    out_tmp = None
+    try:
+        ext_clean = input_ext.lstrip(".") or "wav"
+        with tempfile.NamedTemporaryFile(delete=False, suffix=f".{ext_clean}") as f_in:
+            f_in.write(audio_bytes)
+            in_tmp = f_in.name
+        out_tmp = os.path.splitext(in_tmp)[0] + "_male.mp3"
+        afilter = (
+            f"aresample=24000,"
+            f"asetrate={int(round(24000 * pitch_factor))},"
+            f"aresample=24000,"
+            f"atempo={tempo_factor},"
+            f"equalizer=f=140:t=q:w=1.2:g=2.5"
+        )
+        proc = subprocess.run(
+            [ffmpeg_bin, "-y", "-i", in_tmp, "-af", afilter, "-ac", "1", "-b:a", "64k", out_tmp],
+            capture_output=True,
+            timeout=60,
+        )
+        if proc.returncode == 0 and os.path.exists(out_tmp) and os.path.getsize(out_tmp) > 0:
+            with open(out_tmp, "rb") as f_out:
+                return f_out.read(), "mp3"
+    except Exception:
+        pass
+    finally:
+        for p in (in_tmp, out_tmp):
+            if p and os.path.exists(p):
+                try:
+                    os.remove(p)
+                except OSError:
+                    pass
+    return audio_bytes, input_ext
 
 
 def _normalize_pcm16_frames(frames: bytes, target_rms: float = 5500.0) -> bytes:
@@ -1164,11 +1241,19 @@ def _stitch_wav_segments(segments: list[tuple[bytes, int]]) -> bytes:
 
 
 def _synthesize_piper_wav_bytes(
-    chunks: list[tuple[str, int]], profile: dict, rate: str = "+0%"
+    chunks: list[tuple[str, int]],
+    profile: dict,
+    rate: str = "+0%",
+    voice_override=None,
+    speaker_id: int | None = None,
 ) -> bytes:
     """Sinh âm thanh từng câu bằng Piper TTS ONNX rồi ghép với khoảng lặng chuẩn sư phạm."""
-    voice = _load_piper_voice(
-        profile["piper_repo"], profile["piper_model"], profile["piper_config"]
+    voice = (
+        voice_override
+        if voice_override is not None
+        else _load_piper_voice(
+            profile["piper_repo"], profile["piper_model"], profile["piper_config"]
+        )
     )
     length_scale = _rate_to_piper_length_scale(rate)
     wav_segments: list[tuple[bytes, int]] = []
@@ -1176,7 +1261,9 @@ def _synthesize_piper_wav_bytes(
         phonetic_sent = normalize_text_for_tts(sent_text)
         if not phonetic_sent:
             continue
-        wav_part = _synthesize_piper_wav_single(voice, phonetic_sent, length_scale)
+        wav_part = _synthesize_piper_wav_single(
+            voice, phonetic_sent, length_scale, speaker_id=speaker_id
+        )
         wav_segments.append((wav_part, pause_ms))
     if not wav_segments:
         raise RuntimeError("Không có câu hợp lệ để tổng hợp âm thanh Piper TTS.")
@@ -1366,7 +1453,36 @@ def generate_audio_bytes(
     slow_flag = rate in ("-20%", "-30%")
     provider = profile.get("provider", "piper")
 
-    # 1. Giọng Miền Bắc Piper AI (ONNX) — tự động dự phòng sang Google TTS nếu thiếu model/mạng
+    # 1. Giọng Nam Miền Bắc Piper AI (Ưu tiên 1: ONNX Nam riêng -> Ưu tiên 2: Piper Miền Bắc + ffmpeg trầm ấm -> Ưu tiên 3: gTTS + ffmpeg trầm ấm)
+    if provider == "piper_male":
+        semitones = float(profile.get("male_semitone_shift", -3.7))
+        candidates = tuple(profile.get("piper_male_candidates", ()))
+        male_voice, male_spk = _load_piper_male_voice_cached(candidates) if candidates else (None, None)
+        if male_voice is not None:
+            try:
+                wav_bytes = _synthesize_piper_wav_bytes(
+                    chunks, profile, rate=rate, voice_override=male_voice, speaker_id=male_spk
+                )
+                comp_bytes, comp_ext = _maybe_compress_wav_to_mp3(wav_bytes)
+                return comp_bytes, comp_ext, voice_label
+            except Exception:
+                pass
+        try:
+            wav_bytes = _synthesize_piper_wav_bytes(chunks, profile, rate=rate)
+            male_bytes, male_ext = _convert_audio_to_male_timbre(
+                wav_bytes, input_ext="wav", semitones=semitones
+            )
+            if male_ext == "wav":
+                male_bytes, male_ext = _maybe_compress_wav_to_mp3(male_bytes)
+            return male_bytes, male_ext, voice_label
+        except Exception:
+            mp3_bytes = _synthesize_gtts_chunked_mp3(chunks, slow_flag, lang=gtts_lang)
+            male_bytes, male_ext = _convert_audio_to_male_timbre(
+                mp3_bytes, input_ext="mp3", semitones=semitones
+            )
+            return male_bytes, male_ext, "[Miền Bắc] Nam - Google TTS (dự phòng Piper)"
+
+    # 2. Giọng Nữ Miền Bắc Piper AI (ONNX) — tự động dự phòng sang Google TTS nếu thiếu model/mạng
     if provider == "piper" and engine != "gtts_direct":
         try:
             wav_bytes = _synthesize_piper_wav_bytes(chunks, profile, rate=rate)
@@ -1376,7 +1492,7 @@ def generate_audio_bytes(
             mp3_bytes = _synthesize_gtts_chunked_mp3(chunks, slow_flag, lang=gtts_lang)
             return mp3_bytes, "mp3", "[Miền Bắc] Nữ - Google TTS (dự phòng Piper)"
 
-    # 2. Giọng Miền Bắc Google TTS (gTTS)
+    # 3. Giọng Nữ Miền Bắc Google TTS (gTTS)
     mp3_bytes = _synthesize_gtts_chunked_mp3(chunks, slow_flag, lang=gtts_lang)
     return mp3_bytes, "mp3", "[Miền Bắc] Nữ - Google TTS (Nhanh, Ổn định)"
 
@@ -1401,7 +1517,9 @@ def generate_audio_batch(
     resolved_key = resolve_northern_voice_profile(voice_profile)
     profile = VOICE_PROFILES[resolved_key]
     # Piper ONNX chạy trên CPU: giới hạn 1 luồng để tránh tranh chấp CPU và phình RAM
-    effective_workers = 1 if profile.get("provider") == "piper" else min(max_workers, total)
+    effective_workers = (
+        1 if str(profile.get("provider", "")).startswith("piper") else min(max_workers, total)
+    )
 
     with ThreadPoolExecutor(max_workers=effective_workers) as executor:
         future_map = {
