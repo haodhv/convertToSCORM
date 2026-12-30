@@ -469,6 +469,7 @@ def build_player_html(
     button:hover:not(:disabled) {{ filter: brightness(1.08); }}
     button:disabled {{ background: #475569; cursor: not-allowed; opacity: 0.7; }}
     button.secondary {{ background: #334155; }}
+    button.finish-btn:not(:disabled) {{ background: linear-gradient(135deg, #059669, #10b981); color: #ffffff; font-weight: 700; }}
     #btn-speed {{ padding: 5px 9px; font-size: 12px; font-weight: 700; white-space: nowrap; flex-shrink: 0; border-radius: 6px; min-width: 46px; background: #334155; color: #f8fafc; }}
     #btn-speed.dimmed {{ opacity: 0.5; cursor: default; }}
     audio {{ height: 34px; max-width: 220px; min-width: 160px; width: 100%; flex-shrink: 1; }}
@@ -481,6 +482,13 @@ def build_player_html(
       <h2>🎓 {safe_title}</h2>
       <p id="startDesc">Nhấn nút bên dưới để bắt đầu học và kích hoạt tự động phát âm thanh thuyết minh.</p>
       <button type="button" class="start-btn" id="startLessonBtn">▶ Bắt đầu bài giảng</button>
+    </div>
+  </div>
+  <div class="start-overlay" id="finishOverlay" style="display:none;">
+    <div class="start-card">
+      <h2>🎉 Chúc mừng hoàn thành bài giảng!</h2>
+      <p id="finishDesc">Hệ thống đã ghi nhận hoàn thành và lưu kết quả học tập của bạn lên LMS. Bạn có thể đóng cửa sổ này.</p>
+      <button type="button" class="start-btn" id="finishCloseFallbackBtn">✔ Đóng thông báo</button>
     </div>
   </div>
 
@@ -802,9 +810,15 @@ def build_player_html(
       if (idx < 0 || idx >= totalSteps) return;
       completedSteps.add(idx);
       if (idx > highestCompletedStep) highestCompletedStep = idx;
-      if (idx === currentIndex && currentIndex < totalSteps - 1) {{
+      if (idx === currentIndex) {{
         nextBtn.disabled = false;
-        nextBtn.textContent = "Tiếp tục →";
+        if (currentIndex === totalSteps - 1) {{
+          nextBtn.textContent = "✓ Hoàn thành & Đóng";
+          nextBtn.classList.add("finish-btn");
+        }} else {{
+          nextBtn.textContent = "Tiếp tục →";
+          nextBtn.classList.remove("finish-btn");
+        }}
       }}
       updateSlideProgress();
     }}
@@ -874,20 +888,66 @@ def build_player_html(
       }}
     }}
 
+    function exitFullscreenIfActive() {{
+      if (isNativeFullscreen()) {{
+        const exitFn =
+          document.exitFullscreen ||
+          document.webkitExitFullscreen ||
+          document.mozCancelFullScreen ||
+          document.msExitFullscreen;
+        if (exitFn) {{
+          try {{
+            const p = exitFn.call(document);
+            if (p && typeof p.catch === "function") p.catch(() => {{}});
+          }} catch (e) {{}}
+        }}
+      }}
+      if (playerContainer && playerContainer.classList.contains("is-fullscreen")) {{
+        playerContainer.classList.remove("is-fullscreen");
+      }}
+      updateFullscreenBtn();
+    }}
+
     function closeScormLesson() {{
+      // Đảm bảo ghi nhận trạng thái hoàn thành lên LMS cho cả SCORM 1.2 & SCORM 2004 trước khi kết thúc phiên
+      if (totalSteps > 0) {{
+        completedSteps.add(currentIndex);
+        if (currentIndex > highestCompletedStep) highestCompletedStep = currentIndex;
+      }}
+      let summaryText = "Hệ thống đã ghi nhận hoàn thành và lưu kết quả học tập của bạn lên LMS. Nếu trình duyệt chặn tự đóng, bạn có thể đóng cửa sổ này.";
+      if (!hasQuiz) {{
+        lessonFinished = true;
+        if (scormAPI) {{
+          scormSet("cmi.score.min", "cmi.core.score.min", "0");
+          scormSet("cmi.score.max", "cmi.core.score.max", "10");
+          scormSet("cmi.score.raw", "cmi.core.score.raw", "10");
+          if (scormVersion === "2004") {{
+            scormSet("cmi.score.scaled", "cmi.core.score.raw", "1");
+            scormSet("cmi.completion_status", "cmi.core.lesson_status", "completed");
+            scormSet("cmi.success_status", "cmi.core.lesson_status", "passed");
+            scormSet("cmi.exit", "cmi.core.exit", "normal");
+          }} else if (scormVersion === "1.2") {{
+            scormSet("cmi.completion_status", "cmi.core.lesson_status", "completed");
+            scormSet("cmi.exit", "cmi.core.exit", "");
+          }}
+        }}
+      }} else {{
+        lessonFinished = true;
+        const summary = computeQuizSummary();
+        commitQuizScoreToSCORM(summary, true);
+        summaryText = `Bạn đã hoàn thành bài giảng! Kết quả trắc nghiệm: Đúng ${{summary.correct}}/${{totalQuizzes}} câu — Điểm: ${{summary.score10}}/10 (${{summary.percent}}%) - ${{summary.passed ? "ĐẠT" : "CHƯA ĐẠT"}}. Kết quả đã được lưu lên hệ thống LMS.`;
+      }}
+
       terminateSCORM();
+      exitFullscreenIfActive();
       try {{ window.open("", "_self"); }} catch (e) {{}}
       try {{ window.close(); }} catch (e) {{}}
       try {{ if (window.top && window.top !== window) window.top.close(); }} catch (e) {{}}
-      const resultDiv = document.getElementById("quizResult");
-      if (resultDiv) {{
-        const note = document.createElement("div");
-        note.style.marginTop = "8px";
-        note.style.fontSize = "13px";
-        note.style.fontWeight = "400";
-        note.textContent = "✅ Đã lưu kết quả và kết thúc phiên SCORM. Nếu trình duyệt chặn tự đóng, bạn có thể đóng cửa sổ này.";
-        resultDiv.appendChild(note);
-      }}
+
+      const finishOverlay = document.getElementById("finishOverlay");
+      const finishDesc = document.getElementById("finishDesc");
+      if (finishDesc) finishDesc.textContent = summaryText;
+      if (finishOverlay) finishOverlay.style.display = "flex";
     }}
 
     const slideImg = document.getElementById("slideImg");
@@ -1049,7 +1109,9 @@ def build_player_html(
       saveSuspendState();
       scormCommit();
 
-      nextBtn.disabled = true;
+      nextBtn.disabled = false;
+      nextBtn.textContent = "✓ Hoàn thành & Đóng";
+      nextBtn.classList.add("finish-btn");
     }}
 
     function clearReadCountdown() {{
@@ -1091,8 +1153,10 @@ def build_player_html(
       if (currentIndex > maxVisited) maxVisited = currentIndex;
 
       const item = steps[currentIndex];
+      const isLastStep = currentIndex === totalSteps - 1;
       prevBtn.disabled = currentIndex === 0 || (lessonFinished && item.type === "quiz");
-      nextBtn.textContent = "Tiếp tục →";
+      nextBtn.classList.toggle("finish-btn", isLastStep);
+      nextBtn.textContent = isLastStep ? "✓ Hoàn thành & Đóng" : "Tiếp tục →";
 
       if (item.type === "quiz") {{
         slideImg.style.display = "none";
@@ -1111,8 +1175,12 @@ def build_player_html(
         if (!answered) {{
           nextBtn.disabled = true;
           nextBtn.textContent = "⏳ Trả lời để tiếp tục";
+        }} else if (isLastStep) {{
+          nextBtn.disabled = false;
+          nextBtn.textContent = "✓ Hoàn thành & Đóng";
+          nextBtn.classList.add("finish-btn");
         }} else {{
-          nextBtn.disabled = currentIndex >= totalSteps - 1 || lessonFinished;
+          nextBtn.disabled = lessonFinished;
         }}
         pageIndicator.textContent = `Câu hỏi ${{item.quizIndex + 1}} • Mục ${{currentIndex + 1}} / ${{totalSteps}}`;
       }} else {{
@@ -1142,7 +1210,8 @@ def build_player_html(
             nextBtn.disabled = true;
             nextBtn.textContent = "⏳ Nghe hết lời giảng để tiếp tục";
           }} else {{
-            nextBtn.disabled = currentIndex === totalSteps - 1;
+            nextBtn.disabled = false;
+            nextBtn.textContent = isLastStep ? "✓ Hoàn thành & Đóng" : "Tiếp tục →";
           }}
         }} else {{
           audioPlayer.pause();
@@ -1164,11 +1233,20 @@ def build_player_html(
               completedSteps.add(currentIndex);
               if (currentIndex > highestCompletedStep) highestCompletedStep = currentIndex;
             }}
-            nextBtn.disabled = currentIndex === totalSteps - 1;
+            nextBtn.disabled = false;
+            nextBtn.textContent = isLastStep ? "✓ Hoàn thành & Đóng" : "Tiếp tục →";
           }}
         }}
       }}
       updateSlideProgress();
+    }}
+
+    const finishCloseFallbackBtn = document.getElementById("finishCloseFallbackBtn");
+    if (finishCloseFallbackBtn) {{
+      finishCloseFallbackBtn.addEventListener("click", () => {{
+        const finishOverlay = document.getElementById("finishOverlay");
+        if (finishOverlay) finishOverlay.style.display = "none";
+      }});
     }}
 
     function startLesson() {{
@@ -1195,6 +1273,10 @@ def build_player_html(
 
     function changeSlide(step) {{
       if (step > 0 && !canAdvanceFrom(currentIndex)) return;
+      if (step > 0 && currentIndex === totalSteps - 1) {{
+        closeScormLesson();
+        return;
+      }}
       const next = currentIndex + step;
       if (next >= 0 && next < totalSteps) {{
         lessonStarted = true;
