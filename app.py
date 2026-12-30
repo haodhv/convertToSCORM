@@ -542,24 +542,13 @@ NARRATION_DETAIL_OPTIONS = [
 ]
 
 TTS_ENGINE_OPTIONS = [
-    ("Google tiếng Việt (Miễn phí, liền mạch)", "gtts"),
-    ("Tự động (Ưu tiên Microsoft, lỗi chuyển Google)", "edge_auto"),
-    ("Microsoft Edge TTS (edge-tts — Miễn phí, giọng Neural)", "edge_only"),
-    ("Google Translate TTS (gTTS — Miễn phí, siêu nhẹ, ổn định)", "gtts_direct"),
+    ("Piper AI Miền Bắc (Tự nhiên, dự phòng Google TTS)", "piper_auto"),
+    ("Google TTS Miền Bắc (gTTS — Nhanh, Ổn định)", "gtts_direct"),
 ]
 
 VOICE_PROFILE_OPTIONS = [
     ("[Miền Bắc] Nữ - Piper AI (Tự nhiên, Offline/ONNX)", "north_piper_female"),
     ("[Miền Bắc] Nữ - Google TTS (Nhanh, Ổn định)", "north_gtts_female"),
-    ("[Miền Nam] Nữ - Edge TTS (Hoài My)", "female_std"),
-    ("[Miền Nam] Nữ - Edge TTS (Hoài My - Sáng, trẻ trung)", "female_bright"),
-    ("[Miền Nam] Nam - Edge TTS (Nam Minh)", "male_std"),
-    ("[Miền Nam] Nam - Edge TTS (Nam Minh - Trầm ấm)", "male_deep"),
-    ("Tiếng Anh (Mỹ): Nữ - Jenny (en-US-JennyNeural)", "en_us_jenny"),
-    ("Tiếng Anh (Mỹ): Nam - Guy (en-US-GuyNeural)", "en_us_guy"),
-    ("Tiếng Anh (Mỹ): Nữ - Aria (en-US-AriaNeural)", "en_us_aria"),
-    ("Tiếng Anh (Anh): Nữ - Sonia (en-GB-SoniaNeural)", "en_gb_sonia"),
-    ("Tiếng Anh (Anh): Nam - Ryan (en-GB-RyanNeural)", "en_gb_ryan"),
 ]
 
 SPEECH_RATE_OPTIONS = ["-30%", "-20%", "-10%", "+0%", "+10%", "+20%", "+30%"]
@@ -714,12 +703,17 @@ def _apply_pending_scorm_import():
         st.session_state["tts_engine_select"] = next(
             x for x in TTS_ENGINE_OPTIONS if x[1] == settings["tts_engine"]
         )
+    else:
+        st.session_state["tts_engine_select"] = TTS_ENGINE_OPTIONS[0]
 
     valid_voices = [x[1] for x in VOICE_PROFILE_OPTIONS]
     if settings.get("voice_profile") in valid_voices:
         st.session_state["voice_profile_select"] = next(
             x for x in VOICE_PROFILE_OPTIONS if x[1] == settings["voice_profile"]
         )
+    else:
+        # Tương thích ngược: gói SCORM cũ dùng giọng Miền Nam / Tiếng Anh -> tự động ánh xạ về Miền Bắc Piper AI
+        st.session_state["voice_profile_select"] = VOICE_PROFILE_OPTIONS[0]
 
     if settings.get("speech_rate") in SPEECH_RATE_OPTIONS:
         st.session_state["speech_rate_slider"] = settings["speech_rate"]
@@ -831,32 +825,30 @@ with st.sidebar:
     )
 
     st.divider()
-    st.markdown('<p class="sidebar-section-title">🔊 Cấu hình Giọng đọc TTS</p>', unsafe_allow_html=True)
-    tts_engine = st.selectbox(
-        "Nguồn giọng đọc AI (Miễn phí)",
-        options=TTS_ENGINE_OPTIONS,
-        format_func=lambda x: x[0],
-        key="tts_engine_select",
-    )[1]
+    st.markdown('<p class="sidebar-section-title">🔊 Cấu hình Giọng đọc TTS (Miền Bắc)</p>', unsafe_allow_html=True)
+
+    # Bảo vệ trạng thái selectbox nếu phiên cũ còn lưu giọng Miền Nam / Tiếng Anh
+    if st.session_state.get("voice_profile_select") not in VOICE_PROFILE_OPTIONS:
+        st.session_state["voice_profile_select"] = VOICE_PROFILE_OPTIONS[0]
 
     voice_profile = st.selectbox(
-        "Giọng đọc (Việt / Anh & Sắc thái)",
+        "Giọng đọc chuẩn Miền Bắc (Miễn phí)",
         options=VOICE_PROFILE_OPTIONS,
         format_func=lambda x: x[0],
         key="voice_profile_select",
     )[1]
+    tts_engine = "piper_auto" if voice_profile == "north_piper_female" else "gtts_direct"
+    st.session_state["tts_engine_select"] = (
+        TTS_ENGINE_OPTIONS[0] if tts_engine == "piper_auto" else TTS_ENGINE_OPTIONS[1]
+    )
 
     if voice_profile == "north_piper_female":
         st.caption(
-            "Piper AI chạy nhẹ trên CPU (ONNX) với giọng Nữ Miền Bắc tự nhiên; nếu máy chủ chưa tải được model sẽ tự động chuyển sang Google TTS."
+            "Piper AI chạy nhẹ trên CPU (ONNX) với giọng Nữ Miền Bắc tự nhiên, tự động phiên âm thuật ngữ tiếng Anh và ngắt nghỉ chuẩn sư phạm; nếu máy chủ chưa tải được model sẽ tự động chuyển sang Google TTS."
         )
-    elif voice_profile == "north_gtts_female" or tts_engine == "gtts_direct":
+    else:
         st.caption(
-            "Google TTS (gTTS) siêu nhẹ, ổn định trên mọi mạng."
-        )
-    elif tts_engine == "gtts" and voice_profile != "female_std":
-        st.caption(
-            "Để xuất đúng giọng Nam, sắc thái tùy chỉnh hoặc tiếng Anh, hệ thống tự động dùng Microsoft Edge TTS miễn phí."
+            "Google TTS (gTTS) giọng Nữ Miền Bắc siêu nhẹ, ổn định trên mọi mạng, tích hợp phiên âm tiếng Anh và chèn khoảng nghỉ giữa các câu."
         )
 
     speech_rate = st.select_slider(
@@ -864,20 +856,7 @@ with st.sidebar:
         options=SPEECH_RATE_OPTIONS,
         key="speech_rate_slider",
     )
-
-    speech_pitch = st.slider(
-        "Cao độ giọng đọc (Hz — Edge TTS)",
-        min_value=-20,
-        max_value=20,
-        step=5,
-        key="speech_pitch_slider",
-        help="Âm là giọng trầm hơn, dương là giọng sáng/cao hơn. Áp dụng cho Microsoft Edge TTS.",
-    )
-
-    if tts_engine == "gtts_direct":
-        st.caption(
-            "Google Translate TTS (gTTS) siêu nhẹ, ổn định trên mọi mạng (tự nhận tiếng Việt / Anh theo giọng đã chọn)."
-        )
+    speech_pitch = 0
 
     current_tts_config = (tts_engine, voice_profile, speech_rate, speech_pitch)
     if "last_tts_config" not in st.session_state:
@@ -2112,11 +2091,7 @@ else:
                                     ) as f:
                                         f.write(aud_bytes)
                                     asset_files.append(audio_rel)
-                                    if voice_profile.startswith("male_") and "Google" in used_eng:
-                                        export_fallback_warnings.append(
-                                            f"Trang {idx + 1}: Không tạo được giọng Nam nên đã chuyển sang {used_eng}."
-                                        )
-                                    elif voice_profile == "north_piper_female" and "dự phòng" in used_eng:
+                                    if voice_profile == "north_piper_female" and "dự phòng" in used_eng:
                                         export_fallback_warnings.append(
                                             f"Trang {idx + 1}: Không tải được model Piper AI nên đã chuyển sang {used_eng}."
                                         )

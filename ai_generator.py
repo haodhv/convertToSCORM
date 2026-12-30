@@ -1,8 +1,9 @@
-import asyncio
+from array import array
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import hashlib
 import io
 import json
+import math
 import os
 import re
 import shutil
@@ -12,7 +13,6 @@ import time
 import wave
 
 from docx import Document
-import edge_tts
 import fitz  # PyMuPDF
 from google import genai
 from google.genai import types
@@ -783,26 +783,7 @@ Trả về một mảng JSON gồm {num_questions} phần tử, mỗi phần t�
     return clean_quizzes, actual_model
 
 
-def _run_async(coro):
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        return asyncio.run(coro)
-    with ThreadPoolExecutor(max_workers=1) as executor:
-        return executor.submit(asyncio.run, coro).result()
-
-
-async def _edge_tts_attempt(text: str, voice: str, rate: str, pitch: str, output_path: str):
-    communicate = edge_tts.Communicate(
-        text,
-        voice,
-        rate=rate,
-        pitch=pitch,
-        max_retries=3,
-        retry_delay=1.5,
-    )
-    await communicate.save(output_path)
-
+DEFAULT_VOICE_PROFILE = "north_piper_female"
 
 VOICE_PROFILES: dict[str, dict] = {
     "north_piper_female": {
@@ -811,92 +792,282 @@ VOICE_PROFILES: dict[str, dict] = {
         "piper_repo": "rhasspy/piper-voices",
         "piper_model": "vi/vi_VN/vais1000/medium/vi_VN-vais1000-medium.onnx",
         "piper_config": "vi/vi_VN/vais1000/medium/vi_VN-vais1000-medium.onnx.json",
-        "edge_voice": "vi-VN-HoaiMyNeural",
-        "base_pitch_hz": 0,
         "gtts_lang": "vi",
-        "label": "[Miền Bắc] Nữ - Piper AI (ONNX)",
+        "label": "[Miền Bắc] Nữ - Piper AI (Tự nhiên, Offline/ONNX)",
     },
     "north_gtts_female": {
         "is_male": False,
         "provider": "gtts",
-        "edge_voice": "vi-VN-HoaiMyNeural",
-        "base_pitch_hz": 0,
         "gtts_lang": "vi",
-        "label": "[Miền Bắc] Nữ - Google TTS",
-    },
-    "female_std": {
-        "is_male": False,
-        "provider": "edge",
-        "edge_voice": "vi-VN-HoaiMyNeural",
-        "base_pitch_hz": 0,
-        "gtts_lang": "vi",
-        "label": "[Miền Nam] Nữ - Edge TTS (Hoài My)",
-    },
-    "female_bright": {
-        "is_male": False,
-        "provider": "edge",
-        "edge_voice": "vi-VN-HoaiMyNeural",
-        "base_pitch_hz": 10,
-        "gtts_lang": "vi",
-        "label": "[Miền Nam] Nữ - Edge TTS (Hoài My sáng)",
-    },
-    "male_std": {
-        "is_male": True,
-        "provider": "edge",
-        "edge_voice": "vi-VN-NamMinhNeural",
-        "base_pitch_hz": 0,
-        "gtts_lang": "vi",
-        "label": "[Miền Nam] Nam - Edge TTS (Nam Minh)",
-    },
-    "male_deep": {
-        "is_male": True,
-        "provider": "edge",
-        "edge_voice": "vi-VN-NamMinhNeural",
-        "base_pitch_hz": -10,
-        "gtts_lang": "vi",
-        "label": "[Miền Nam] Nam - Edge TTS (Nam Minh trầm)",
-    },
-    "en_us_jenny": {
-        "is_male": False,
-        "provider": "edge",
-        "edge_voice": "en-US-JennyNeural",
-        "base_pitch_hz": 0,
-        "gtts_lang": "en",
-        "label": "Giọng Microsoft (Jenny - Tiếng Anh Mỹ, Nữ)",
-    },
-    "en_us_guy": {
-        "is_male": True,
-        "provider": "edge",
-        "edge_voice": "en-US-GuyNeural",
-        "base_pitch_hz": 0,
-        "gtts_lang": "en",
-        "label": "Giọng Microsoft (Guy - Tiếng Anh Mỹ, Nam)",
-    },
-    "en_us_aria": {
-        "is_male": False,
-        "provider": "edge",
-        "edge_voice": "en-US-AriaNeural",
-        "base_pitch_hz": 0,
-        "gtts_lang": "en",
-        "label": "Giọng Microsoft (Aria - Tiếng Anh Mỹ, Nữ)",
-    },
-    "en_gb_sonia": {
-        "is_male": False,
-        "provider": "edge",
-        "edge_voice": "en-GB-SoniaNeural",
-        "base_pitch_hz": 0,
-        "gtts_lang": "en",
-        "label": "Giọng Microsoft (Sonia - Tiếng Anh Anh, Nữ)",
-    },
-    "en_gb_ryan": {
-        "is_male": True,
-        "provider": "edge",
-        "edge_voice": "en-GB-RyanNeural",
-        "base_pitch_hz": 0,
-        "gtts_lang": "en",
-        "label": "Giọng Microsoft (Ryan - Tiếng Anh Anh, Nam)",
+        "label": "[Miền Bắc] Nữ - Google TTS (Nhanh, Ổn định)",
     },
 }
+
+
+def resolve_northern_voice_profile(voice_profile: str | None) -> str:
+    """Ánh xạ an toàn mọi cấu hình giọng cũ (Miền Nam / Tiếng Anh) về giọng Miền Bắc mặc định."""
+    if voice_profile in VOICE_PROFILES:
+        return str(voice_profile)
+    return DEFAULT_VOICE_PROFILE
+
+
+# Từ điển phiên âm thuật ngữ/từ viết tắt tiếng Anh -> âm tiếng Việt dễ nghe (chỉ dùng cho TTS, không đổi Phụ đề)
+_SPECIAL_TECH_PHONETIC: list[tuple[str, str]] = [
+    (r"Node\.js", "Nốt giây ét"),
+    (r"ASP\.NET", "Ây ét pi chấm nét"),
+    (r"React\.js", "Ri-ắc giây ét"),
+    (r"Vue\.js", "Viu giây ét"),
+    (r"Next\.js", "Nếch giây ét"),
+    (r"C\+\+", "Xi cộng cộng"),
+    (r"C#", "Xi thăng"),
+    (r"\be\.g\.", "ví dụ"),
+    (r"\bi\.e\.", "tức là"),
+]
+
+# Từ viết tắt ngắn: khớp phân biệt HOA/thường để không đè lên từ tiếng Việt (vd: "ai", "ui")
+_UPPER_ACRONYM_PHONETIC: dict[str, str] = {
+    "API": "ây pi ai",
+    "APIs": "ây pi ai",
+    "GUI": "gờ u i",
+    "UI": "iu ai",
+    "UX": "iu ích",
+    "SCORM": "sờ-com",
+    "LMS": "eo em ét",
+    "PDF": "pi đi ép",
+    "HTML": "hát tê em eo",
+    "CSS": "xi ét ét",
+    "XML": "ích em eo",
+    "JSON": "giây-xơn",
+    "SQL": "ét kiu eo",
+    "HTTP": "hát tê tê pi",
+    "HTTPS": "hát tê tê pi ét",
+    "URL": "u rờ eo",
+    "CPU": "xi pi iu",
+    "GPU": "gờ pi iu",
+    "RAM": "ram",
+    "AI": "ây ai",
+    "ML": "em eo",
+    "SDK": "ét đi cây",
+    "IDE": "ai đi i",
+    "OOP": "ô ô pi",
+    "MVC": "em vi xi",
+    "MVVM": "em vi vi em",
+    "TTS": "tê tê ét",
+    "REST": "rét",
+    "DOM": "đom",
+    "OS": "ô ét",
+    "IO": "ai ô",
+}
+
+# Thuật ngữ tiếng Anh thông dụng: khớp không phân biệt hoa/thường theo ranh giới từ
+_ENGLISH_TERM_PHONETIC: dict[str, str] = {
+    "scorm": "sờ-com",
+    "slide": "sờ-lai",
+    "slides": "sờ-lai",
+    "layout": "lây-ao",
+    "layouts": "lây-ao",
+    "view": "viu",
+    "views": "viu",
+    "group": "gờ-rúp",
+    "groups": "gờ-rúp",
+    "widget": "uýt-gịt",
+    "widgets": "uýt-gịt",
+    "android": "an-đờ-roi",
+    "linear": "li-nia",
+    "relative": "re-lây-típ",
+    "constraint": "con-sờ-trên",
+    "frame": "phờ-rêm",
+    "scroll": "sờ-crôn",
+    "recycler": "ri-xai-cờ-lơ",
+    "event": "i-ven",
+    "events": "i-ven",
+    "data": "đây-ta",
+    "database": "đây-ta-bây",
+    "server": "sơ-vơ",
+    "servers": "sơ-vơ",
+    "client": "cờ-lai-ừn",
+    "clients": "cờ-lai-ừn",
+    "code": "cốt",
+    "file": "phai",
+    "files": "phai",
+    "class": "cờ-lát",
+    "object": "óp-giếch",
+    "method": "me-thớt",
+    "activity": "ắc-ti-vi-ti",
+    "fragment": "phờ-rắc-mừn",
+    "intent": "in-ten",
+    "button": "bắt-từn",
+    "text": "tếch",
+    "image": "i-mít",
+    "input": "in-pút",
+    "output": "ao-pút",
+    "module": "mô-đun",
+    "framework": "phờ-rêm-uốc",
+    "python": "pai-thừn",
+    "java": "gia-va",
+    "javascript": "gia-va sờ-críp",
+    "kotlin": "cốt-lin",
+    "cloud": "cờ-lao",
+    "online": "on-lai",
+    "offline": "óp-lai",
+    "system": "xít-tầm",
+    "network": "nét-uốc",
+    "script": "sờ-críp",
+    "audio": "ao-đi-ô",
+    "video": "vi-đi-ô",
+    "web": "uép",
+    "app": "áp",
+    "browser": "bờ-rao-dơ",
+    "fullscreen": "phun sờ-crin",
+    "screen": "sờ-crin",
+    "machine": "mơ-sin",
+    "learning": "lơ-ning",
+    "deep": "đíp",
+    "model": "mo-đồ",
+    "prompt": "pờ-rom",
+    "token": "tô-cừn",
+    "cache": "két",
+    "plugin": "pờ-lắc-in",
+    "interface": "in-tơ-phây",
+    "component": "com-pô-nừn",
+    "container": "con-tây-nơ",
+    "adapter": "a-đáp-tơ",
+    "listener": "lít-xừn-nơ",
+    "callback": "côn-bách",
+    "thread": "thờ-rét",
+    "async": "a-xinh",
+}
+
+_CONNECTOR_PAUSE_RE = re.compile(
+    r"(?<![,;:\.\?!])\s+\b(như là|bao gồm|tuy nhiên|do đó|vì vậy|đồng thời|cụ thể là)\b",
+    re.IGNORECASE,
+)
+
+_PROTECTED_DOT_PATTERNS = [
+    re.compile(r"\b(?:Node\.js|ASP\.NET|React\.js|Vue\.js|Next\.js|e\.g\.|i\.e\.)", re.IGNORECASE),
+    re.compile(r"\b(?:Dr|Mr|Mrs|Ms|Prof|TP|ThS|TS|PGS|GS)\.", re.IGNORECASE),
+    re.compile(r"(?<!\d)\d+(?:\.\d+)+\.?"),
+    re.compile(r"^\s*\d+\."),
+]
+
+_DOT_PLACEHOLDER = "\uE000"
+
+
+def _protect_special_dots(text: str) -> str:
+    def _repl(match: re.Match) -> str:
+        return match.group(0).replace(".", _DOT_PLACEHOLDER)
+
+    out = text
+    for pat in _PROTECTED_DOT_PATTERNS:
+        out = pat.sub(_repl, out)
+    return out
+
+
+def _restore_special_dots(text: str) -> str:
+    return text.replace(_DOT_PLACEHOLDER, ".")
+
+
+def split_camelcase_terms(text: str) -> str:
+    """Tách từ ghép CamelCase/PascalCase tiếng Anh thành từ rời (vd: ViewGroup -> View Group)."""
+    if not text:
+        return ""
+    # Tách cụm viết tắt dính liền từ hoa-thường: XMLHttp -> XML Http, UIKit -> UI Kit
+    out = re.sub(r"([A-Z]{2,})([A-Z][a-z]+)", r"\1 \2", text)
+    # Tách thường dính liền hoa: ViewGroup -> View Group, LinearLayout -> Linear Layout
+    out = re.sub(r"([a-z])([A-Z])", r"\1 \2", out)
+    return out
+
+
+def normalize_text_for_tts(text: str) -> str:
+    """Bước A: Chuẩn hóa phát âm thuật ngữ/viết tắt tiếng Anh sang âm đọc tiếng Việt tự nhiên cho TTS."""
+    if not text:
+        return ""
+    out = str(text)
+    out = re.sub(r"(?m)^\s*[\-\*•#]+\s*", "", out)
+    out = out.replace("**", "").replace("__", "").replace("`", "")
+
+    # 1. Xử lý các thuật ngữ có dấu chấm / ký hiệu đặc biệt trước
+    for pattern, phonetic in _SPECIAL_TECH_PHONETIC:
+        out = re.sub(pattern, phonetic, out, flags=re.IGNORECASE)
+
+    # 2. Tách CamelCase/PascalCase (ViewGroup -> View Group, LinearLayout -> Linear Layout)
+    out = split_camelcase_terms(out)
+
+    # 3. Ánh xạ từ viết tắt viết hoa (phân biệt HOA/thường để không đụng từ tiếng Việt)
+    for acr, phonetic in _UPPER_ACRONYM_PHONETIC.items():
+        out = re.sub(
+            rf"(?<![A-Za-zÀ-Ỹà-ỹ0-9_]){re.escape(acr)}(?![A-Za-zÀ-Ỹà-ỹ0-9_])",
+            phonetic,
+            out,
+        )
+
+    # 4. Ánh xạ thuật ngữ tiếng Anh thông dụng (không phân biệt hoa/thường)
+    for term, phonetic in _ENGLISH_TERM_PHONETIC.items():
+        out = re.sub(
+            rf"(?<![A-Za-zÀ-Ỹà-ỹ0-9_]){re.escape(term)}(?![A-Za-zÀ-Ỹà-ỹ0-9_])",
+            phonetic,
+            out,
+            flags=re.IGNORECASE,
+        )
+
+    out = re.sub(r"[ \t]+", " ", out).strip()
+    return out
+
+
+def split_sentences_for_tts(
+    text: str,
+    sentence_pause_ms: int = 450,
+    paragraph_pause_ms: int = 700,
+) -> list[tuple[str, int]]:
+    """Bước B: Chuẩn hóa dấu câu, tách câu an toàn (không cắt nhầm 2.1., Node.js...) và gắn khoảng lặng."""
+    if not text or not str(text).strip():
+        return []
+
+    raw_paragraphs = [ln.strip() for ln in str(text).splitlines() if ln.strip()]
+    chunks: list[tuple[str, int]] = []
+
+    for p_idx, raw_para in enumerate(raw_paragraphs):
+        para = re.sub(r"^[\-\*•#]+\s*", "", raw_para)
+        para = para.replace("**", "").replace("__", "").replace("`", "")
+        para = re.sub(r"\s+", " ", para).strip()
+        if not para:
+            continue
+
+        # Bảo vệ dấu chấm trong số mục (2.1., 1.), số thập phân và tên công nghệ (Node.js, ASP.NET, e.g.)
+        protected = _protect_special_dots(para)
+
+        # Thêm khoảng trắng sau dấu câu nếu bị dính liền chữ (vd: hệ thống.Tiếp theo -> hệ thống. Tiếp theo)
+        protected = re.sub(r"([,;:\.\?!])([A-Za-zÀ-Ỹà-ỹ])", r"\1 \2", protected)
+        protected = re.sub(r"\s+", " ", protected).strip()
+
+        # Chỉ tách câu tại dấu kết thúc câu (., ?, !, …) theo sau bởi khoảng trắng hoặc hết đoạn
+        raw_sents = [s.strip() for s in re.split(r"(?<=[.!?…])\s+", protected) if s.strip()]
+
+        for s_idx, raw_sent in enumerate(raw_sents):
+            sent = _restore_special_dots(raw_sent).strip()
+            if not sent:
+                continue
+
+            # Câu dài > 28 từ mà thiếu dấu câu: chèn dấu phẩy ngắt nhịp nhẹ tại các từ nối
+            if len(sent.split()) > 28 and (sent.count(",") + sent.count(";")) < 2:
+                sent = _CONNECTOR_PAUSE_RE.sub(r", \1", sent)
+
+            # Đảm bảo câu kết thúc bằng dấu ngắt chuẩn để TTS không đọc lướt
+            if sent[-1] not in ".!?…":
+                sent += "."
+
+            is_last_in_para = s_idx == len(raw_sents) - 1
+            is_last_para = p_idx == len(raw_paragraphs) - 1
+            if is_last_para and is_last_in_para:
+                pause_ms = 0
+            elif is_last_in_para:
+                pause_ms = paragraph_pause_ms
+            else:
+                pause_ms = sentence_pause_ms
+
+            chunks.append((sent, pause_ms))
+
+    return chunks
 
 
 def _rate_to_piper_length_scale(rate: str) -> float:
@@ -918,16 +1089,10 @@ def _load_piper_voice(repo_id: str, model_file: str, config_file: str):
     return PiperVoice.load(model_path, config_path=config_path, use_cuda=False)
 
 
-def _synthesize_piper_wav_bytes(text: str, profile: dict, rate: str = "+0%") -> bytes:
-    """Sinh âm thanh WAV chuẩn từ Piper TTS ONNX (hỗ trợ cả piper-tts v1.2 và v1.3+)."""
-    voice = _load_piper_voice(
-        profile["piper_repo"], profile["piper_model"], profile["piper_config"]
-    )
-    length_scale = _rate_to_piper_length_scale(rate)
-
+def _synthesize_piper_wav_single(voice, text: str, length_scale: float) -> bytes:
+    """Sinh âm thanh WAV cho 1 câu duy nhất từ Piper TTS ONNX."""
     wav_buf = io.BytesIO()
     with wave.open(wav_buf, "wb") as wav_file:
-        # Thử API piper-tts v1.3+ (SynthesisConfig / synthesize_wav) rồi fallback sang v1.2 (synthesize)
         try:
             from piper.config import SynthesisConfig
 
@@ -946,6 +1111,76 @@ def _synthesize_piper_wav_bytes(text: str, profile: dict, rate: str = "+0%") -> 
     if len(wav_bytes) <= 44:
         raise RuntimeError("Dữ liệu WAV từ Piper TTS bị rỗng.")
     return wav_bytes
+
+
+def _normalize_pcm16_frames(frames: bytes, target_rms: float = 5500.0) -> bytes:
+    """Chuẩn hóa âm lượng đồng đều giữa các câu (PCM 16-bit thuần Python)."""
+    if not frames or len(frames) < 4:
+        return frames
+    samples = array("h")
+    samples.frombytes(frames[: len(frames) - (len(frames) % 2)])
+    if not samples:
+        return frames
+    sum_sq = sum(s * s for s in samples)
+    rms = math.sqrt(sum_sq / len(samples))
+    if rms < 50.0:
+        return frames
+    gain = min(2.5, max(0.35, target_rms / rms))
+    peak = max(abs(s) for s in samples)
+    if peak * gain > 30000:
+        gain = 30000.0 / peak
+    scaled = array("h", (max(-32768, min(32767, int(round(s * gain)))) for s in samples))
+    return scaled.tobytes()
+
+
+def _stitch_wav_segments(segments: list[tuple[bytes, int]]) -> bytes:
+    """Ghép các đoạn WAV từng câu kèm khoảng lặng chính xác (450ms / 700ms) và chuẩn hóa âm lượng."""
+    if not segments:
+        return b""
+    out_buf = io.BytesIO()
+    params = None
+    with wave.open(out_buf, "wb") as out_wav:
+        for wav_bytes, pause_ms in segments:
+            with wave.open(io.BytesIO(wav_bytes), "rb") as in_wav:
+                cur_params = (
+                    in_wav.getnchannels(),
+                    in_wav.getsampwidth(),
+                    in_wav.getframerate(),
+                )
+                frames = in_wav.readframes(in_wav.getnframes())
+            if params is None:
+                params = cur_params
+                out_wav.setnchannels(params[0])
+                out_wav.setsampwidth(params[1])
+                out_wav.setframerate(params[2])
+            if params[1] == 2:
+                frames = _normalize_pcm16_frames(frames)
+            out_wav.writeframes(frames)
+            if pause_ms > 0:
+                n_silence_frames = int(round(params[2] * (pause_ms / 1000.0)))
+                silence_bytes = b"\x00" * (n_silence_frames * params[0] * params[1])
+                out_wav.writeframes(silence_bytes)
+    return out_buf.getvalue()
+
+
+def _synthesize_piper_wav_bytes(
+    chunks: list[tuple[str, int]], profile: dict, rate: str = "+0%"
+) -> bytes:
+    """Sinh âm thanh từng câu bằng Piper TTS ONNX rồi ghép với khoảng lặng chuẩn sư phạm."""
+    voice = _load_piper_voice(
+        profile["piper_repo"], profile["piper_model"], profile["piper_config"]
+    )
+    length_scale = _rate_to_piper_length_scale(rate)
+    wav_segments: list[tuple[bytes, int]] = []
+    for sent_text, pause_ms in chunks:
+        phonetic_sent = normalize_text_for_tts(sent_text)
+        if not phonetic_sent:
+            continue
+        wav_part = _synthesize_piper_wav_single(voice, phonetic_sent, length_scale)
+        wav_segments.append((wav_part, pause_ms))
+    if not wav_segments:
+        raise RuntimeError("Không có câu hợp lệ để tổng hợp âm thanh Piper TTS.")
+    return _stitch_wav_segments(wav_segments)
 
 
 def _maybe_compress_wav_to_mp3(wav_bytes: bytes) -> tuple[bytes, str]:
@@ -978,9 +1213,6 @@ def _maybe_compress_wav_to_mp3(wav_bytes: bytes) -> tuple[bytes, str]:
                 except OSError:
                     pass
     return wav_bytes, "wav"
-def _format_pitch_hz(base_hz: int, offset_hz: int = 0) -> str:
-    total = max(-40, min(40, int(base_hz) + int(offset_hz)))
-    return f"+{total}Hz" if total >= 0 else f"{total}Hz"
 
 
 def _save_gtts_with_retry(
@@ -1001,109 +1233,152 @@ def _save_gtts_with_retry(
     raise RuntimeError(f"Google TTS thất bại: {last_err}")
 
 
-def _normalize_tts_text(text: str) -> str:
-    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
-    normalized_lines = []
-    for ln in lines:
-        ln = re.sub(r"^[\-\*•#]+\s*", "", ln)
-        ln = ln.replace("**", "").replace("__", "").replace("`", "")
-        ln = re.sub(r"\s+", " ", ln).strip()
-        if not ln:
+def _make_silent_mp3_bytes(duration_ms: int) -> bytes:
+    """Tạo các khung MPEG2 Layer 3 (24kHz, 32kbps, mono — khớp chuẩn gTTS) im lặng thuần Python."""
+    if duration_ms <= 0:
+        return b""
+    # MPEG-2 Layer 3, no CRC, 32kbps (idx=4), 24000Hz (idx=1), mono: frame_size = 72*32000/24000 = 96 bytes, 24ms/frame
+    header = bytes([0xFF, 0xF3, 0x44, 0xC4])
+    frame = header + (b"\x00" * (96 - len(header)))
+    n_frames = max(1, int(round(duration_ms / 24.0)))
+    return frame * n_frames
+
+
+def _stitch_mp3_segments_with_ffmpeg(segments: list[tuple[bytes, int]]) -> bytes | None:
+    """Ghép các đoạn MP3 bằng ffmpeg kèm khoảng lặng chính xác và chuẩn hóa âm lượng."""
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin or not segments:
+        return None
+    tmp_dir = tempfile.mkdtemp(prefix="tts_stitch_")
+    try:
+        inputs: list[str] = []
+        filter_parts: list[str] = []
+        concat_labels: list[str] = []
+        in_idx = 0
+
+        for seg_idx, (mp3_bytes, pause_ms) in enumerate(segments):
+            seg_path = os.path.join(tmp_dir, f"seg_{seg_idx}.mp3")
+            with open(seg_path, "wb") as f:
+                f.write(mp3_bytes)
+            inputs.extend(["-i", seg_path])
+            lbl = f"a{seg_idx}"
+            filter_parts.append(
+                f"[{in_idx}:a]aresample=24000,aformat=channel_layouts=mono,dynaudnorm=f=150:g=15[{lbl}]"
+            )
+            concat_labels.append(f"[{lbl}]")
+            in_idx += 1
+
+            if pause_ms > 0:
+                sil_lbl = f"s{seg_idx}"
+                dur_sec = f"{pause_ms / 1000.0:.3f}"
+                filter_parts.append(
+                    f"anullsrc=r=24000:cl=mono,atrim=duration={dur_sec}[{sil_lbl}]"
+                )
+                concat_labels.append(f"[{sil_lbl}]")
+
+        filter_complex = (
+            ";".join(filter_parts)
+            + f";{''.join(concat_labels)}concat=n={len(concat_labels)}:v=0:a=1[outa]"
+        )
+        out_path = os.path.join(tmp_dir, "stitched.mp3")
+        cmd = [
+            ffmpeg_bin,
+            "-y",
+            *inputs,
+            "-filter_complex",
+            filter_complex,
+            "-map",
+            "[outa]",
+            "-ac",
+            "1",
+            "-b:a",
+            "64k",
+            out_path,
+        ]
+        proc = subprocess.run(cmd, capture_output=True, timeout=60)
+        if proc.returncode == 0 and os.path.exists(out_path) and os.path.getsize(out_path) > 0:
+            with open(out_path, "rb") as f:
+                return f.read()
+    except Exception:
+        return None
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+    return None
+
+
+def _synthesize_gtts_chunked_mp3(
+    chunks: list[tuple[str, int]], slow: bool, lang: str = "vi"
+) -> bytes:
+    """Sinh âm thanh từng câu bằng Google TTS rồi ghép với khoảng lặng 450ms/700ms."""
+    mp3_segments: list[tuple[bytes, int]] = []
+    for sent_text, pause_ms in chunks:
+        phonetic_sent = normalize_text_for_tts(sent_text)
+        if not phonetic_sent:
             continue
-        if ln[-1] not in ".!?:;…":
-            ln += "."
-        normalized_lines.append(ln)
-    return " ".join(normalized_lines).strip()
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".mp3") as tmp:
+            tmp_path = tmp.name
+        try:
+            _save_gtts_with_retry(phonetic_sent, slow, tmp_path, lang=lang)
+            with open(tmp_path, "rb") as f:
+                seg_bytes = f.read()
+            if seg_bytes:
+                mp3_segments.append((seg_bytes, pause_ms))
+        finally:
+            if os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+
+    if not mp3_segments:
+        return b""
+    if len(mp3_segments) == 1:
+        return mp3_segments[0][0]
+
+    ffmpeg_merged = _stitch_mp3_segments_with_ffmpeg(mp3_segments)
+    if ffmpeg_merged:
+        return ffmpeg_merged
+
+    # Dự phòng thuần Python khi không có ffmpeg: ghép khung MP3 kèm khung im lặng chuẩn 24kHz
+    out = io.BytesIO()
+    for seg_bytes, pause_ms in mp3_segments:
+        out.write(seg_bytes)
+        if pause_ms > 0:
+            out.write(_make_silent_mp3_bytes(pause_ms))
+    return out.getvalue()
 
 
 def generate_audio_bytes(
     text: str,
-    voice_profile: str = "female_std",
+    voice_profile: str = DEFAULT_VOICE_PROFILE,
     rate: str = "+0%",
-    engine: str = "gtts",
+    engine: str = "piper_auto",
     pitch_offset: int = 0,
 ) -> tuple[bytes, str, str]:
-    clean_text = _normalize_tts_text(text)
-    if not clean_text:
+    chunks = split_sentences_for_tts(text)
+    if not chunks:
         return b"", "mp3", ""
 
-    profile = VOICE_PROFILES.get(voice_profile, VOICE_PROFILES["female_std"])
-    is_male = profile["is_male"]
-    edge_voice = profile["edge_voice"]
-    pitch = _format_pitch_hz(profile["base_pitch_hz"], pitch_offset)
+    resolved_key = resolve_northern_voice_profile(voice_profile)
+    profile = VOICE_PROFILES[resolved_key]
     gtts_lang = profile["gtts_lang"]
     voice_label = profile["label"]
+    slow_flag = rate in ("-20%", "-30%")
+    provider = profile.get("provider", "piper")
 
-    with tempfile.NamedTemporaryFile(delete=False, suffix=".mp3") as tmp:
-        tmp_path = tmp.name
+    # 1. Giọng Miền Bắc Piper AI (ONNX) — tự động dự phòng sang Google TTS nếu thiếu model/mạng
+    if provider == "piper" and engine != "gtts_direct":
+        try:
+            wav_bytes = _synthesize_piper_wav_bytes(chunks, profile, rate=rate)
+            comp_bytes, comp_ext = _maybe_compress_wav_to_mp3(wav_bytes)
+            return comp_bytes, comp_ext, voice_label
+        except Exception:
+            mp3_bytes = _synthesize_gtts_chunked_mp3(chunks, slow_flag, lang=gtts_lang)
+            return mp3_bytes, "mp3", "[Miền Bắc] Nữ - Google TTS (dự phòng Piper)"
 
-    try:
-        slow_flag = rate in ("-20%", "-30%")
-        provider = profile.get("provider", "edge")
-
-        # 1. Giọng Miền Bắc Piper AI (ONNX) — có cơ chế fallback an toàn sang gTTS nếu thiếu model/mạng
-        if provider == "piper" and engine != "gtts_direct":
-            try:
-                wav_bytes = _synthesize_piper_wav_bytes(clean_text, profile, rate=rate)
-                comp_bytes, comp_ext = _maybe_compress_wav_to_mp3(wav_bytes)
-                return comp_bytes, comp_ext, voice_label
-            except Exception:
-                _save_gtts_with_retry(clean_text, slow_flag, tmp_path, lang=gtts_lang)
-                with open(tmp_path, "rb") as f:
-                    return f.read(), "mp3", "[Miền Bắc] Nữ - Google TTS (dự phòng Piper)"
-
-        # 2. Giọng Miền Bắc Google TTS trực tiếp hoặc nguồn gtts_direct
-        if provider == "gtts" or engine == "gtts_direct":
-            _save_gtts_with_retry(clean_text, slow_flag, tmp_path, lang=gtts_lang)
-            gtts_lbl = (
-                "[Miền Bắc] Nữ - Google TTS"
-                if gtts_lang == "vi"
-                else "Google Translate TTS (Tiếng Anh)"
-            )
-            with open(tmp_path, "rb") as f:
-                return f.read(), "mp3", gtts_lbl
-
-        # 3. Giữ nguyên hành vi mặc định cho engine='gtts' + female_std (khi không chỉnh cao độ)
-        if engine == "gtts" and voice_profile == "female_std" and int(pitch_offset) == 0:
-            _save_gtts_with_retry(clean_text, slow_flag, tmp_path, lang=gtts_lang)
-            with open(tmp_path, "rb") as f:
-                return f.read(), "mp3", "[Miền Bắc] Nữ - Google TTS"
-
-        last_err = None
-        for attempt in range(3):
-            try:
-                _run_async(_edge_tts_attempt(clean_text, edge_voice, rate, pitch, tmp_path))
-                if os.path.exists(tmp_path) and os.path.getsize(tmp_path) > 0:
-                    with open(tmp_path, "rb") as f:
-                        return f.read(), "mp3", voice_label
-            except Exception as e:
-                last_err = e
-                time.sleep(1.0 * (attempt + 1))
-
-        if engine == "edge_auto" and not is_male:
-            try:
-                _save_gtts_with_retry(clean_text, slow_flag, tmp_path, lang=gtts_lang)
-                fallback_lbl = (
-                    "Giọng Google (Tiếng Việt - dự phòng)"
-                    if gtts_lang == "vi"
-                    else "Giọng Google (Tiếng Anh - dự phòng)"
-                )
-                with open(tmp_path, "rb") as f:
-                    return f.read(), "mp3", fallback_lbl
-            except Exception as gtts_err:
-                raise RuntimeError(
-                    f"Không thể tạo âm thanh (Giọng Microsoft: {last_err}; {gtts_err})"
-                )
-
-        if is_male:
-            raise RuntimeError(f"Không thể tạo giọng Nam ({voice_label}): {last_err}")
-        raise RuntimeError(f"Không thể tạo âm thanh ({voice_label}): {last_err}")
-    finally:
-        if os.path.exists(tmp_path):
-            try:
-                os.remove(tmp_path)
-            except OSError:
-                pass
+    # 2. Giọng Miền Bắc Google TTS (gTTS)
+    mp3_bytes = _synthesize_gtts_chunked_mp3(chunks, slow_flag, lang=gtts_lang)
+    return mp3_bytes, "mp3", "[Miền Bắc] Nữ - Google TTS (Nhanh, Ổn định)"
 
 
 def generate_audio_batch(
@@ -1123,7 +1398,8 @@ def generate_audio_batch(
     total = len(items)
     done_count = 0
 
-    profile = VOICE_PROFILES.get(voice_profile, VOICE_PROFILES["female_std"])
+    resolved_key = resolve_northern_voice_profile(voice_profile)
+    profile = VOICE_PROFILES[resolved_key]
     # Piper ONNX chạy trên CPU: giới hạn 1 luồng để tránh tranh chấp CPU và phình RAM
     effective_workers = 1 if profile.get("provider") == "piper" else min(max_workers, total)
 
@@ -1132,7 +1408,7 @@ def generate_audio_batch(
             executor.submit(
                 generate_audio_bytes,
                 txt,
-                voice_profile=voice_profile,
+                voice_profile=resolved_key,
                 rate=rate,
                 engine=engine,
                 pitch_offset=pitch_offset,
