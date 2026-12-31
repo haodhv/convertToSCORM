@@ -482,7 +482,7 @@ def build_player_html(
   <div class="start-overlay" id="startOverlay">
     <div class="start-card">
       <h2>🎓 {safe_title}</h2>
-      <p id="startDesc">Nhấn nút bên dưới để bắt đầu học và kích hoạt tự động phát âm thanh thuyết minh.</p>
+      <p id="startDesc">Nhấn nút bên dưới để bắt đầu học</p>
       <button type="button" class="start-btn" id="startLessonBtn">▶ Bắt đầu bài giảng</button>
     </div>
   </div>
