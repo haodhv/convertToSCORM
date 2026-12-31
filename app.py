@@ -76,7 +76,7 @@ st.markdown(
         background: transparent !important;
       }
 
-      html {
+      html, body, [data-testid="stAppViewContainer"], section[data-testid="stMain"] {
         overflow-y: scroll !important;
         scrollbar-gutter: stable !important;
       }
@@ -252,12 +252,12 @@ st.markdown(
 
       /* 3D Tactile Step Navigation (st.segmented_control key="active_step") */
       .st-key-active_step,
-      .st-key-active_step div[data-testid="stSegmentedControl"] {
-        width: 100% !important;
-      }
-      .st-key-active_step div[data-testid="stSegmentedControl"] > div,
-      .st-key-active_step [data-baseweb="button-group"],
-      .st-key-active_step [data-testid="stButtonGroup"] {
+      div[data-testid="stSegmentedControl"],
+      div[data-testid="stSegmentedControl"] > div,
+      div[data-testid="stSegmentedControl"] [role="radiogroup"],
+      div[data-testid="stSegmentedControl"] [data-baseweb="button-group"],
+      .st-key-active_step [data-testid="stButtonGroup"],
+      .st-key-active_step [data-testid="stButtonGroup"] > div {
         display: flex !important;
         flex-direction: row !important;
         gap: 16px !important;
@@ -267,12 +267,21 @@ st.markdown(
         background: transparent !important;
         border: none !important;
         box-shadow: none !important;
-        padding: 4px 2px 10px 2px !important;
+        padding: 4px 0 10px 0 !important;
       }
+      div[data-testid="stSegmentedControl"] > div,
+      div[data-testid="stSegmentedControl"] [role="radiogroup"],
+      div[data-testid="stSegmentedControl"] [data-baseweb="button-group"],
+      .st-key-active_step [data-testid="stButtonGroup"] > div {
+        padding: 0 !important;
+      }
+      div[data-testid="stSegmentedControl"] button,
+      div[data-testid="stSegmentedControl"] [role="radio"],
       .st-key-active_step [data-baseweb="button-group"] > button,
       .st-key-active_step [data-testid="stButtonGroup"] button {
         flex: 1 1 0 !important;
         min-width: 0 !important;
+        width: 100% !important;
         display: inline-flex !important;
         align-items: center !important;
         justify-content: center !important;
@@ -1045,7 +1054,7 @@ has_active_project = bool(pages_img)
 
 # ---------- TAB 1: NGUỒN DỮ LIỆU ----------
 if active_step == "step1":
-    step1_box = st.container(key="step1_wrapper")
+    step1_box = st.container(border=True, key="step1_wrapper")
     col_new, col_import = step1_box.columns(2, gap="large")
 
     with col_new:
