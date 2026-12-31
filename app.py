@@ -76,14 +76,25 @@ st.markdown(
         background: transparent !important;
       }
 
+      html {
+        overflow-y: scroll !important;
+        scrollbar-gutter: stable !important;
+      }
       .stApp {
         background-color: #F8FAFC !important;
         color: #0F172A !important;
       }
+      section.main .block-container,
+      section[data-testid="stMain"] .block-container,
       .block-container {
+        width: 100% !important;
+        max-width: 1280px !important;
+        margin: 0 auto !important;
         padding-top: 0.75rem !important;
         padding-bottom: 2rem !important;
-        max-width: 1320px;
+      }
+      .st-key-step1_wrapper {
+        width: 100% !important;
       }
 
       /* Sidebar Studio Polish */
@@ -240,19 +251,32 @@ st.markdown(
       }
 
       /* 3D Tactile Step Navigation (st.segmented_control key="active_step") */
+      .st-key-active_step,
+      .st-key-active_step div[data-testid="stSegmentedControl"] {
+        width: 100% !important;
+      }
+      .st-key-active_step div[data-testid="stSegmentedControl"] > div,
       .st-key-active_step [data-baseweb="button-group"],
       .st-key-active_step [data-testid="stButtonGroup"] {
         display: flex !important;
-        gap: 12px !important;
+        flex-direction: row !important;
+        gap: 16px !important;
+        column-gap: 16px !important;
+        row-gap: 12px !important;
         width: 100% !important;
         background: transparent !important;
         border: none !important;
         box-shadow: none !important;
-        padding: 4px 2px 8px 2px !important;
+        padding: 4px 2px 10px 2px !important;
       }
       .st-key-active_step [data-baseweb="button-group"] > button,
       .st-key-active_step [data-testid="stButtonGroup"] button {
-        flex: 1 1 0% !important;
+        flex: 1 1 0 !important;
+        min-width: 0 !important;
+        display: inline-flex !important;
+        align-items: center !important;
+        justify-content: center !important;
+        text-align: center !important;
         background: linear-gradient(180deg, #FFFFFF 0%, #F1F5F9 100%) !important;
         color: #1E293B !important;
         border-radius: 12px !important;
@@ -261,7 +285,7 @@ st.markdown(
         box-shadow: 0 4px 10px rgba(15, 23, 42, 0.08) !important;
         font-size: 15px !important;
         font-weight: 700 !important;
-        padding: 12px 16px !important;
+        padding: 12px 14px !important;
         min-height: 50px !important;
         margin: 0 !important;
         transition: transform 0.15s ease, box-shadow 0.15s ease, border-color 0.15s ease !important;
@@ -1021,7 +1045,8 @@ has_active_project = bool(pages_img)
 
 # ---------- TAB 1: NGUỒN DỮ LIỆU ----------
 if active_step == "step1":
-    col_new, col_import = st.columns(2, gap="large")
+    step1_box = st.container(key="step1_wrapper")
+    col_new, col_import = step1_box.columns(2, gap="large")
 
     with col_new:
         with st.container(border=True):
