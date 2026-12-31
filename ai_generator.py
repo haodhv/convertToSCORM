@@ -351,14 +351,17 @@ def build_hybrid_api_keys(user_api_key: str) -> list[str]:
 
 
 GROUNDING_SYSTEM_INSTRUCTION = (
-    "Bạn là giảng viên đại học Việt Nam giàu kinh nghiệm sư phạm, biên soạn lời thuyết minh E-Learning trung thực tuyệt đối. "
+    "Bạn là giảng viên đại học Việt Nam giàu kinh nghiệm sư phạm, biên soạn lời thuyết minh và phụ đề E-Learning trung thực tuyệt đối. "
     "QUY TẮC TỐI THƯỢNG: "
     "1) Chỉ được phép sử dụng duy nhất thông tin có trong nội dung Slide (chữ và hình ảnh) và Tài liệu tham khảo đính kèm được cung cấp. "
     "Tuyệt đối KHÔNG tự suy diễn, KHÔNG bổ sung kiến thức bên ngoài, KHÔNG bịa số liệu/ví dụ không có trong tài liệu. "
     "2) Nếu Slide hoặc Tài liệu tham khảo viết bằng tiếng Anh (hoặc ngôn ngữ khác), bắt buộc dịch nghĩa và diễn giải TOÀN BỘ lời thuyết minh "
-    "sang tiếng Việt chuẩn mực, tự nhiên như đang giảng bài trực tiếp trên lớp; có thể giữ thuật ngữ chuyên ngành tiếng Anh phổ biến "
-    "(như Machine Learning, CPU, API...) kèm giải thích tiếng Việt dễ hiểu. "
-    "3) Cấm chỉ đọc lại hoặc dịch khô cứng từng gạch đầu dòng trên slide — phải kết hợp tài liệu tham khảo để giảng giải cặn kẽ, mạch lạc, "
+    "sang tiếng Việt chuẩn mực, tự nhiên như đang giảng bài trực tiếp trên lớp. "
+    "3) QUY TẮC BẢO TOÀN THUẬT NGỮ TIẾNG ANH GỐC (CHUẨN HIỂN THỊ PHỤ ĐỀ): Mọi tên lớp, từ khóa lập trình, công nghệ hoặc từ viết tắt tiếng Anh "
+    "(như ViewGroup, LinearLayout, RelativeLayout, ScrollView, Android, API, SCORM, Node.js, ASP.NET...) BẮT BUỘC phải giữ nguyên 100% mặt chữ "
+    "viết liền và chính tả gốc; TUYỆT ĐỐI KHÔNG tự tách rời từ (cấm viết View Group, Linear Layout) và TUYỆT ĐỐI KHÔNG tự phiên âm sang tiếng Việt "
+    "(cấm viết sờ-com, lây-ao, ây pi ai...) trong văn bản trả về. "
+    "4) Cấm chỉ đọc lại hoặc dịch khô cứng từng gạch đầu dòng trên slide — phải kết hợp tài liệu tham khảo để giảng giải cặn kẽ, mạch lạc, "
     "đủ độ dài yêu cầu và hoàn toàn không dùng ký hiệu markdown."
 )
 
@@ -614,7 +617,7 @@ def generate_ai_narrations(
             if (total_slides - 1) in batch_indices:
                 intro_outro_rule += f"- Riêng Slide {total_slides}: tóm tắt thông điệp cốt lõi có trên bài giảng và gửi lời cảm ơn người học (khoảng 60–100 từ).\n"
 
-        prompt = f"""Bạn là giảng viên đại học Việt Nam đang biên soạn lời thuyết minh (kịch bản đọc audio TTS) cho bài giảng điện tử E-Learning gồm {total_slides} slide.
+        prompt = f"""Bạn là giảng viên đại học Việt Nam đang biên soạn lời thuyết minh và phụ đề chuẩn mực cho bài giảng điện tử E-Learning gồm {total_slides} slide.
 
 {ref_block}
 
@@ -626,12 +629,12 @@ YÊU CẦU PHONG CÁCH GIẢNG:
 
 QUY TRÌNH 4 BƯỚC BẮT BUỘC CHO MỖI SLIDE:
 1. ĐỐI CHIẾU KIẾN THỨC ĐA NGÔN NGỮ: Đọc kỹ mọi tiêu đề, gạch đầu dòng, bảng biểu, hình ảnh trên "slide_content" (kể cả khi viết bằng tiếng Anh), sau đó tra cứu toàn bộ định nghĩa, giải thích chuyên sâu, nguyên lý, số liệu hoặc ví dụ minh họa tương ứng trong "matched_reference" và NGUỒN TÀI LIỆU THAM KHẢO ĐÍNH KÈM.
-2. CHUYỂN NGỮ & VIỆT HÓA TỰ NHIÊN (ANH -> VIỆT): Nếu Slide hoặc Tài liệu tham khảo viết bằng tiếng Anh (hoặc song ngữ), hãy dịch nghĩa và diễn giải TOÀN BỘ lời thuyết minh sang tiếng Việt chuẩn xác, tự nhiên như giảng viên đại học Việt Nam đang giảng bài. Với thuật ngữ chuyên ngành hoặc từ viết tắt tiếng Anh phổ biến (ví dụ: Machine Learning, CPU, API...), giữ thuật ngữ gốc kèm giải thích tiếng Việt dễ hiểu để giọng đọc TTS phát âm tự nhiên và sinh viên dễ nắm bắt.
+2. CHUYỂN NGỮ & BẢO TOÀN THUẬT NGỮ TIẾNG ANH GỐC: Nếu Slide hoặc Tài liệu tham khảo viết bằng tiếng Anh (hoặc song ngữ), hãy dịch nghĩa và diễn giải TOÀN BỘ lời thuyết minh sang tiếng Việt chuẩn xác, tự nhiên như giảng viên đại học Việt Nam đang giảng bài. Với tên lớp, từ khóa công nghệ hoặc từ viết tắt tiếng Anh (ví dụ: ViewGroup, LinearLayout, Android, API, SCORM, Machine Learning, CPU...), BẮT BUỘC giữ nguyên 100% chính tả và cách viết liền gốc để hiển thị chuẩn trên phụ đề (TUYỆT ĐỐI KHÔNG tách thành View Group / Linear Layout và KHÔNG phiên âm thành chữ tiếng Việt như lây-ao, sờ-com, ây pi ai...).
 3. MỞ RỘNG & DIỄN GIẢI CHI TIẾT (CẤM ĐỌC LẠI NGUYÊN VĂN SLIDE): Không chỉ đọc lại hoặc dịch từng chữ các gạch đầu dòng ngắn gọn trên slide. Phải dùng thông tin từ Tài liệu tham khảo để giải thích cặn kẽ từng ý, có câu dẫn chuyển ý tự nhiên giữa các mục.
-4. GROUNDING NGHIÊM NGẶT & ĐỊNH DẠNG TTS:
+4. GROUNDING NGHIÊM NGẶT & ĐỊNH DẠNG PHỤ ĐỀ:
    - Tuyệt đối KHÔNG tự suy diễn hay bổ sung kiến thức ngoài Slide và Tài liệu tham khảo được cung cấp.
    - Viết thành các đoạn văn nói sư phạm truyền cảm, có dấu chấm, dấu phẩy ngắt nghỉ rõ ràng; tuyệt đối KHÔNG dùng ký hiệu markdown (*, **, #, -, •).
-{intro_outro_rule}   - Trả về KẾT QUẢ DUY NHẤT là một mảng JSON hợp lệ gồm các object có 2 trường: "slide_number" (số nguyên) và "narration" (chuỗi lời thuyết minh tiếng Việt).
+{intro_outro_rule}   - Trả về KẾT QUẢ DUY NHẤT là một mảng JSON hợp lệ gồm các object có 2 trường: "slide_number" (số nguyên) và "narration" (chuỗi lời thuyết minh tiếng Việt giữ nguyên chính tả thuật ngữ tiếng Anh gốc).
 
 DANH SÁCH CÁC SLIDE CẦN BIÊN SOẠN:
 {json.dumps(slides_payload, ensure_ascii=False)}
@@ -1258,11 +1261,12 @@ def _synthesize_piper_wav_bytes(
     length_scale = _rate_to_piper_length_scale(rate)
     wav_segments: list[tuple[bytes, int]] = []
     for sent_text, pause_ms in chunks:
-        phonetic_sent = normalize_text_for_tts(sent_text)
-        if not phonetic_sent:
+        # Biến cục bộ chỉ dùng cho bộ đọc âm thanh, tuyệt đối không làm thay đổi văn bản gốc hiển thị
+        tts_speech_text = normalize_text_for_tts(sent_text)
+        if not tts_speech_text:
             continue
         wav_part = _synthesize_piper_wav_single(
-            voice, phonetic_sent, length_scale, speaker_id=speaker_id
+            voice, tts_speech_text, length_scale, speaker_id=speaker_id
         )
         wav_segments.append((wav_part, pause_ms))
     if not wav_segments:
@@ -1399,13 +1403,14 @@ def _synthesize_gtts_chunked_mp3(
     """Sinh âm thanh từng câu bằng Google TTS rồi ghép với khoảng lặng 450ms/700ms."""
     mp3_segments: list[tuple[bytes, int]] = []
     for sent_text, pause_ms in chunks:
-        phonetic_sent = normalize_text_for_tts(sent_text)
-        if not phonetic_sent:
+        # Biến cục bộ chỉ dùng cho bộ đọc âm thanh, tuyệt đối không làm thay đổi văn bản gốc hiển thị
+        tts_speech_text = normalize_text_for_tts(sent_text)
+        if not tts_speech_text:
             continue
         with tempfile.NamedTemporaryFile(delete=False, suffix=".mp3") as tmp:
             tmp_path = tmp.name
         try:
-            _save_gtts_with_retry(phonetic_sent, slow, tmp_path, lang=lang)
+            _save_gtts_with_retry(tts_speech_text, slow, tmp_path, lang=lang)
             with open(tmp_path, "rb") as f:
                 seg_bytes = f.read()
             if seg_bytes:

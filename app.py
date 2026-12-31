@@ -76,7 +76,10 @@ st.markdown(
         background: transparent !important;
       }
 
-      html, body, [data-testid="stAppViewContainer"], section[data-testid="stMain"] {
+      section.main,
+      section[data-testid="stMain"],
+      div[data-testid="stMainBlockContainer"],
+      [data-testid="stAppViewContainer"] {
         overflow-y: scroll !important;
         scrollbar-gutter: stable !important;
       }
